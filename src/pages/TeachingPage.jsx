@@ -660,8 +660,6 @@ const TeachingPage = () => {
                   <div className="folder-empty-icon">📁</div>
                   <div className="folder-empty-text">
                     Chưa có thư mục con nào tại đây.
-                    <br />
-                    Bạn có thể tự tạo thư mục như "Bộ môn Toán", "Bộ môn CNTT", "Học kỳ 1", "Đợt bổ sung"... tùy ý bạn.
                   </div>
                   <button
                     className="btn btn-primary btn-sm"

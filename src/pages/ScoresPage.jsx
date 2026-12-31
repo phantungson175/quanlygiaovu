@@ -522,8 +522,6 @@ const ScoresPage = () => {
                   <div className="folder-empty-icon">📁</div>
                   <div className="folder-empty-text">
                     Chưa có thư mục con nào tại đây.
-                    <br />
-                    Bạn có thể tự tạo thư mục theo Lớp, Bộ môn, hoặc Học kỳ tùy ý để phân loại file điểm.
                   </div>
                   <button
                     className="btn btn-primary btn-sm"

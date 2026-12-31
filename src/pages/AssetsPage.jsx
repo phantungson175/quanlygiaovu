@@ -607,8 +607,6 @@ const AssetsPage = () => {
                   <div className="folder-empty-icon">📁</div>
                   <div className="folder-empty-text">
                     Chưa có thư mục con nào tại đây.
-                    <br />
-                    Bạn có thể tự tạo thư mục như "Phòng máy 301", "Hội trường lớn", "Văn phòng Khoa CNTT", "Bộ môn Mạng"... tùy ý bạn.
                   </div>
                   <button
                     className="btn btn-primary btn-sm"

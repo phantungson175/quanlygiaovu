@@ -737,8 +737,6 @@ const ExpertsPage = () => {
                   <div className="folder-empty-icon">📁</div>
                   <div className="folder-empty-text">
                     Chưa có thư mục con nào tại đây.
-                    <br />
-                    Bạn có thể tự tạo thư mục như "Khoa CNTT - Học kỳ 1", "Chuyên gia Quốc tế", "Viện Cơ khí"... tùy ý bạn.
                   </div>
                   <button
                     className="btn btn-primary btn-sm"

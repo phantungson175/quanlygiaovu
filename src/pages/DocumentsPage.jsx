@@ -708,8 +708,6 @@ const DocumentsPage = () => {
                   <div className="folder-empty-icon">📁</div>
                   <div className="folder-empty-text">
                     Chưa có thư mục con nào tại đây.
-                    <br />
-                    Bạn có thể tự tạo thư mục như "Quyết định", "Công văn chỉ đạo", "Tờ trình", "Kế hoạch"... tùy ý bạn.
                   </div>
                   <button
                     className="btn btn-primary btn-sm"
