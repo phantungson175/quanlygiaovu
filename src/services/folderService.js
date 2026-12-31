@@ -101,15 +101,45 @@ export const renameFolder = async (folderId, newName, user, module = 'scores') =
 };
 
 /**
- * Xóa thư mục
+ * Xóa thư mục an toàn: dọn đệ quy thư mục con và giải phóng các bản ghi về thư mục gốc của năm
+ * để tránh phát sinh dữ liệu "mồ côi" khi xóa thư mục đang chứa dữ liệu.
  */
-export const deleteFolder = async (folderId, folderName, user, module = 'scores') => {
-  await deleteDoc(doc(db, COL, folderId));
+export const deleteFolder = async (folderId, folderName, user, module = 'scores', itemCollection = null) => {
+  const folderSnap = await getDocs(query(collection(db, COL), where('module', '==', module)));
+  const allModuleFolders = folderSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+
+  // Thu thập thư mục hiện tại và mọi thư mục con bên trong
+  const idsToDelete = new Set([folderId]);
+  let expanded = true;
+  while (expanded) {
+    expanded = false;
+    for (const f of allModuleFolders) {
+      if (f.parentId && idsToDelete.has(f.parentId) && !idsToDelete.has(f.id)) {
+        idsToDelete.add(f.id);
+        expanded = true;
+      }
+    }
+  }
+
+  // Đưa các bản ghi thuộc tập thư mục bị xóa về thư mục gốc của năm (tránh mất dấu)
+  if (itemCollection) {
+    const itemSnap = await getDocs(collection(db, itemCollection));
+    const orphaned = itemSnap.docs.filter(d => idsToDelete.has(d.data()?.folderId));
+    await Promise.all(
+      orphaned.map(d => updateDoc(doc(db, itemCollection, d.id), {
+        folderId: null,
+        folderName: '',
+        updatedAt: serverTimestamp(),
+      }))
+    );
+  }
+
+  await Promise.all(Array.from(idsToDelete).map(id => deleteDoc(doc(db, COL, id))));
 
   await logAction({
     action: 'delete',
     module: 'Thư mục',
-    detail: `Xóa thư mục: "${folderName}"`,
+    detail: `Xóa thư mục: "${folderName}"${idsToDelete.size > 1 ? ` (gồm ${idsToDelete.size - 1} thư mục con)` : ''}`,
     user,
   });
 };

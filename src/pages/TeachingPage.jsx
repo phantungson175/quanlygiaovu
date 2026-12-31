@@ -1,6 +1,6 @@
 // src/pages/TeachingPage.jsx
 // Module 5: Quản lý Khối lượng Giảng dạy (Định mức + Hợp đồng) với Thư mục tự do đa tầng
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { useAuth } from '../context/AuthContext';
 import {
   getTeachingNorms, addTeachingNorm, updateTeachingNorm, deleteTeachingNorm,
@@ -14,6 +14,15 @@ import StatCard from '../components/common/StatCard';
 import Modal from '../components/common/Modal';
 import FilePill from '../components/common/FilePill';
 import UploadArea from '../components/common/UploadArea';
+import ExcelImportModal from '../components/common/ExcelImportModal';
+import Pagination from '../components/common/Pagination';
+import SortableTh from '../components/common/SortableTh';
+import { useTableControls } from '../hooks/useTableControls';
+import {
+  exportTeachingNormsToExcel,
+  exportTeachingContractsToExcel,
+  exportTeachingToPDF,
+} from '../utils/exportUtils';
 import { useConfirm } from '../context/ConfirmContext';
 import toast from 'react-hot-toast';
 
@@ -44,7 +53,9 @@ const TeachingPage = () => {
   const [customFolders, setCustomFolders] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const [normFilter, setNormFilter] = useState('all'); // 'all' | 'over' | 'under' | 'exact'
   const [viewMode, setViewMode] = useState('folder'); // 'folder' | 'table'
+  const [importModalOpen, setImportModalOpen] = useState(false);
 
   // Quản lý đường dẫn thư mục đa tầng (Nested Subfolders)
   const [selectedYear, setSelectedYear] = useState(null);
@@ -114,6 +125,7 @@ const TeachingPage = () => {
   const handleTabChange = (nextTab) => {
     setTab(nextTab);
     setFolderPath([]);
+    setNormFilter('all');
   };
 
   const setF = (k, v) => setForm(p => ({ ...p, [k]: v }));
@@ -289,7 +301,7 @@ const TeachingPage = () => {
     const currentList = tab === 'norm' ? norms : contracts;
     const count = currentList.filter(item => item.folderId === f.id).length;
     const msg = count > 0
-      ? `Thư mục "${f.name}" đang chứa ${count} bản ghi. Bạn có chắc muốn xóa thư mục này không?`
+      ? `Thư mục "${f.name}" đang chứa ${count} bản ghi. Khi xóa thư mục, các bản ghi bên trong sẽ được chuyển về thư mục gốc của Năm học ${selectedYear}. Bạn có chắc chắn không?`
       : `Bạn có chắc muốn xóa thư mục "${f.name}"?`;
     const ok = await confirm({
       title: 'Xác nhận xóa thư mục',
@@ -301,12 +313,47 @@ const TeachingPage = () => {
     if (!ok) return;
 
     try {
-      await deleteFolder(f.id, f.name, user, currentModule);
+      const targetCol = tab === 'norm' ? 'teaching_norm' : 'teaching_contract';
+      await deleteFolder(f.id, f.name, user, currentModule, targetCol);
       toast.success(`Đã xóa thư mục "${f.name}"!`);
+      await load();
       await loadSubfolders(selectedYear, currentParentId);
     } catch (err) {
       toast.error('Lỗi khi xóa: ' + err.message);
     }
+  };
+
+  const handleImportTeaching = async (rows, folderInfo, onProgress) => {
+    const defaultYear = selectedYear || defYear;
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      if (!r.lecturerName) continue;
+      if (tab === 'norm') {
+        await addTeachingNorm({
+          title: TITLES.includes(r.title) ? r.title : 'ThS',
+          lecturerName: r.lecturerName,
+          department: r.department || '',
+          academicYear: r.academicYear || defaultYear,
+          norm: parseInt(r.norm, 10) || 270,
+          actual: parseInt(r.actual, 10) || 0,
+          folderId: folderInfo.folderId || null,
+          folderName: folderInfo.folderName || '',
+        }, [], user);
+      } else {
+        await addTeachingContract({
+          title: TITLES.includes(r.title) ? r.title : 'TS',
+          lecturerName: r.lecturerName,
+          department: r.department || '',
+          subject: r.subject || '',
+          academicYear: r.academicYear || defaultYear,
+          hours: parseInt(r.hours, 10) || 0,
+          folderId: folderInfo.folderId || null,
+          folderName: folderInfo.folderName || '',
+        }, [], user);
+      }
+      onProgress(i + 1, rows.length);
+    }
+    await load();
   };
 
   const handleAddCustomYear = () => {
@@ -339,6 +386,30 @@ const TeachingPage = () => {
 
   const currentList = tab === 'norm' ? norms : contracts;
 
+  const applyTeachingFilters = useCallback((list) => {
+    let result = list;
+    if (tab === 'norm' && normFilter !== 'all') {
+      result = result.filter(n => {
+        const diff = (n.actual || 0) - (n.norm || 0);
+        if (normFilter === 'over') return diff > 0;
+        if (normFilter === 'under') return diff < 0;
+        if (normFilter === 'exact') return diff === 0;
+        return true;
+      });
+    }
+    if (search.trim()) {
+      const q = search.toLowerCase();
+      result = result.filter(item =>
+        item.lecturerName?.toLowerCase().includes(q) ||
+        item.department?.toLowerCase().includes(q) ||
+        item.subject?.toLowerCase().includes(q) ||
+        item.folderName?.toLowerCase().includes(q) ||
+        getTeachingYear(item)?.toLowerCase().includes(q)
+      );
+    }
+    return result;
+  }, [tab, normFilter, search]);
+
   // Lọc theo thư mục hiện tại
   const folderFilteredList = useMemo(() => {
     let result = currentList;
@@ -348,34 +419,48 @@ const TeachingPage = () => {
     if (currentParentId) {
       result = result.filter(item => item.folderId === currentParentId);
     }
-    if (search.trim()) {
-      const q = search.toLowerCase();
-      result = result.filter(item =>
-        item.lecturerName?.toLowerCase().includes(q) ||
-        item.department?.toLowerCase().includes(q) ||
-        item.subject?.toLowerCase().includes(q) ||
-        item.folderName?.toLowerCase().includes(q) ||
-        getTeachingYear(item)?.toLowerCase().includes(q)
-      );
-    }
-    return result;
-  }, [currentList, selectedYear, currentParentId, search]);
+    return applyTeachingFilters(result);
+  }, [currentList, selectedYear, currentParentId, applyTeachingFilters]);
 
   // Chế độ xem toàn bộ dạng bảng phẳng
   const tableFilteredList = useMemo(() => {
-    let result = currentList;
-    if (search.trim()) {
-      const q = search.toLowerCase();
-      result = result.filter(item =>
-        item.lecturerName?.toLowerCase().includes(q) ||
-        item.department?.toLowerCase().includes(q) ||
-        item.subject?.toLowerCase().includes(q) ||
-        item.folderName?.toLowerCase().includes(q) ||
-        getTeachingYear(item)?.toLowerCase().includes(q)
-      );
+    return applyTeachingFilters(currentList);
+  }, [currentList, applyTeachingFilters]);
+
+  const activeFilteredList = viewMode === 'folder' ? folderFilteredList : tableFilteredList;
+
+  const {
+    sortKey, sortDir, toggleSort,
+    page, setPage, pageSize, setPageSize,
+    totalItems, totalPages, sortedItems, pagedItems,
+  } = useTableControls(activeFilteredList, {
+    defaultSortKey: 'lecturerName',
+    defaultSortDir: 'asc',
+    defaultPageSize: 15,
+    sorters: {
+      year: item => getTeachingYear(item),
+      norm: n => Number(n.norm) || 0,
+      actual: n => Number(n.actual) || 0,
+      diff: n => (Number(n.actual) || 0) - (Number(n.norm) || 0),
+      hours: c => Number(c.hours) || 0,
+    },
+  });
+
+  const handleExportExcel = () => {
+    if (tab === 'norm') exportTeachingNormsToExcel(sortedItems);
+    else exportTeachingContractsToExcel(sortedItems);
+  };
+
+  const handleExportPDF = async () => {
+    const t = toast.loading('Đang khởi tạo file PDF...');
+    try {
+      await exportTeachingToPDF(sortedItems, tab);
+      toast.success('Xuất file PDF thành công!', { id: t });
+    } catch (e) {
+      console.error(e);
+      toast.error('Lỗi khi xuất PDF!', { id: t });
     }
-    return result;
-  }, [currentList, search]);
+  };
 
   const normStats = useMemo(() => ({
     total: norms.length,
@@ -428,6 +513,20 @@ const TeachingPage = () => {
 
         <SearchBar value={search} onChange={setSearch} placeholder="Tìm theo tên giảng viên, bộ môn, môn học, thư mục..." />
 
+        {tab === 'norm' && (
+          <select
+            className="filter-select"
+            value={normFilter}
+            onChange={e => setNormFilter(e.target.value)}
+            title="Lọc theo tình trạng định mức"
+          >
+            <option value="all">Mọi định mức</option>
+            <option value="over">Vượt định mức</option>
+            <option value="exact">Đủ định mức</option>
+            <option value="under">Thiếu định mức</option>
+          </select>
+        )}
+
         {/* Nút tạo thư mục con (chỉ hiện khi đã chọn Năm trong chế độ Folder) */}
         {viewMode === 'folder' && selectedYear && (
           <button
@@ -450,9 +549,19 @@ const TeachingPage = () => {
           </button>
         )}
 
+        <button className="btn btn-outline" onClick={() => setImportModalOpen(true)}>
+          📥 Nhập Excel
+        </button>
 
         <button className="btn btn-primary" onClick={openModal}>
           + {tab === 'norm' ? 'Thêm dữ liệu Định mức' : 'Thêm Hợp đồng Giảng dạy'}
+        </button>
+
+        <button className="btn btn-outline btn-sm" onClick={handleExportExcel} disabled={!sortedItems.length}>
+          Xuất Excel
+        </button>
+        <button className="btn btn-outline btn-sm" onClick={handleExportPDF} disabled={!sortedItems.length}>
+          Xuất PDF
         </button>
       </div>
 
@@ -618,14 +727,14 @@ const TeachingPage = () => {
                     <table>
                       <thead>
                         <tr>
-                          <th>Học hàm/Vị</th>
-                          <th>Họ tên Giảng viên</th>
-                          <th>Bộ môn</th>
+                          <SortableTh label="Học hàm/Vị" sortKey="title" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
+                          <SortableTh label="Họ tên Giảng viên" sortKey="lecturerName" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
+                          <SortableTh label="Bộ môn" sortKey="department" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
                           <th>Thư mục lưu trữ</th>
-                          <th>Năm học</th>
-                          <th style={{ textAlign: 'center' }}>Định mức (tiết)</th>
-                          <th style={{ textAlign: 'center' }}>Thực tế (tiết)</th>
-                          <th style={{ textAlign: 'center' }}>Chênh lệch</th>
+                          <SortableTh label="Năm học" sortKey="year" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
+                          <SortableTh label="Định mức (tiết)" sortKey="norm" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} align="center" />
+                          <SortableTh label="Thực tế (tiết)" sortKey="actual" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} align="center" />
+                          <SortableTh label="Chênh lệch" sortKey="diff" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} align="center" />
                           <th>File minh chứng</th>
                           <th style={{ textAlign: 'center' }}>Thao tác</th>
                         </tr>
@@ -633,9 +742,9 @@ const TeachingPage = () => {
                       <tbody>
                         {loading ? (
                           <tr><td colSpan={10}><div className="page-loading"><div className="spinner" /><span>Đang tải...</span></div></td></tr>
-                        ) : folderFilteredList.length === 0 ? (
-                          <tr><td colSpan={10}><div className="table-empty"><div className="table-empty-icon">📚</div><p>{search ? 'Không tìm thấy kết quả.' : 'Chưa có dữ liệu trong thư mục này. Nhấn "+ Thêm dữ liệu Định mức" để lưu vào đây.'}</p></div></td></tr>
-                        ) : folderFilteredList.map(n => {
+                        ) : pagedItems.length === 0 ? (
+                          <tr><td colSpan={10}><div className="table-empty"><div className="table-empty-icon">📚</div><p>{search || normFilter !== 'all' ? 'Không tìm thấy kết quả phù hợp.' : 'Chưa có dữ liệu trong thư mục này. Nhấn "+ Thêm dữ liệu Định mức" để lưu vào đây.'}</p></div></td></tr>
+                        ) : pagedItems.map(n => {
                           const diff = (n.actual || 0) - (n.norm || 0);
                           const diffBadge = diff > 0
                             ? <span className="badge badge-warning">+{diff} vượt</span>
@@ -676,6 +785,14 @@ const TeachingPage = () => {
                       </tbody>
                     </table>
                   </div>
+                  <Pagination
+                    page={page}
+                    totalPages={totalPages}
+                    totalItems={totalItems}
+                    pageSize={pageSize}
+                    onPageChange={setPage}
+                    onPageSizeChange={setPageSize}
+                  />
                 </div>
               ) : (
                 <div className="table-card">
@@ -683,13 +800,13 @@ const TeachingPage = () => {
                     <table>
                       <thead>
                         <tr>
-                          <th>Học hàm/Vị</th>
-                          <th>Họ tên Giảng viên</th>
-                          <th>Bộ môn</th>
-                          <th>Môn học</th>
+                          <SortableTh label="Học hàm/Vị" sortKey="title" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
+                          <SortableTh label="Họ tên Giảng viên" sortKey="lecturerName" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
+                          <SortableTh label="Bộ môn" sortKey="department" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
+                          <SortableTh label="Môn học" sortKey="subject" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
                           <th>Thư mục lưu trữ</th>
-                          <th>Năm học</th>
-                          <th style={{ textAlign: 'center' }}>Số giờ</th>
+                          <SortableTh label="Năm học" sortKey="year" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
+                          <SortableTh label="Số giờ" sortKey="hours" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} align="center" />
                           <th>File minh chứng</th>
                           <th style={{ textAlign: 'center' }}>Thao tác</th>
                         </tr>
@@ -697,9 +814,9 @@ const TeachingPage = () => {
                       <tbody>
                         {loading ? (
                           <tr><td colSpan={9}><div className="page-loading"><div className="spinner" /><span>Đang tải...</span></div></td></tr>
-                        ) : folderFilteredList.length === 0 ? (
+                        ) : pagedItems.length === 0 ? (
                           <tr><td colSpan={9}><div className="table-empty"><div className="table-empty-icon">📝</div><p>{search ? 'Không tìm thấy kết quả.' : 'Chưa có hợp đồng nào trong thư mục này. Nhấn "+ Thêm Hợp đồng Giảng dạy" để lưu vào đây.'}</p></div></td></tr>
-                        ) : folderFilteredList.map(c => (
+                        ) : pagedItems.map(c => (
                           <tr key={c.id}>
                             <td>{c.title}</td>
                             <td><strong>{c.lecturerName}</strong></td>
@@ -731,6 +848,14 @@ const TeachingPage = () => {
                       </tbody>
                     </table>
                   </div>
+                  <Pagination
+                    page={page}
+                    totalPages={totalPages}
+                    totalItems={totalItems}
+                    pageSize={pageSize}
+                    onPageChange={setPage}
+                    onPageSizeChange={setPageSize}
+                  />
                 </div>
               )}
             </div>
@@ -744,14 +869,14 @@ const TeachingPage = () => {
               <table>
                 <thead>
                   <tr>
-                    <th>Học hàm/Vị</th>
-                    <th>Họ tên Giảng viên</th>
-                    <th>Bộ môn</th>
+                    <SortableTh label="Học hàm/Vị" sortKey="title" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
+                    <SortableTh label="Họ tên Giảng viên" sortKey="lecturerName" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
+                    <SortableTh label="Bộ môn" sortKey="department" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
                     <th>Thư mục lưu trữ</th>
-                    <th>Năm học</th>
-                    <th style={{ textAlign: 'center' }}>Định mức (tiết)</th>
-                    <th style={{ textAlign: 'center' }}>Thực tế (tiết)</th>
-                    <th style={{ textAlign: 'center' }}>Chênh lệch</th>
+                    <SortableTh label="Năm học" sortKey="year" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
+                    <SortableTh label="Định mức (tiết)" sortKey="norm" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} align="center" />
+                    <SortableTh label="Thực tế (tiết)" sortKey="actual" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} align="center" />
+                    <SortableTh label="Chênh lệch" sortKey="diff" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} align="center" />
                     <th>File minh chứng</th>
                     <th style={{ textAlign: 'center' }}>Thao tác</th>
                   </tr>
@@ -759,9 +884,9 @@ const TeachingPage = () => {
                 <tbody>
                   {loading ? (
                     <tr><td colSpan={10}><div className="page-loading"><div className="spinner" /><span>Đang tải...</span></div></td></tr>
-                  ) : tableFilteredList.length === 0 ? (
-                    <tr><td colSpan={10}><div className="table-empty"><div className="table-empty-icon">📚</div><p>{search ? 'Không tìm thấy kết quả.' : 'Chưa có dữ liệu.'}</p></div></td></tr>
-                  ) : tableFilteredList.map(n => {
+                  ) : pagedItems.length === 0 ? (
+                    <tr><td colSpan={10}><div className="table-empty"><div className="table-empty-icon">📚</div><p>{search || normFilter !== 'all' ? 'Không tìm thấy kết quả.' : 'Chưa có dữ liệu.'}</p></div></td></tr>
+                  ) : pagedItems.map(n => {
                     const diff = (n.actual || 0) - (n.norm || 0);
                     const diffBadge = diff > 0
                       ? <span className="badge badge-warning">+{diff} vượt</span>
@@ -802,6 +927,14 @@ const TeachingPage = () => {
                 </tbody>
               </table>
             </div>
+            <Pagination
+              page={page}
+              totalPages={totalPages}
+              totalItems={totalItems}
+              pageSize={pageSize}
+              onPageChange={setPage}
+              onPageSizeChange={setPageSize}
+            />
           </div>
         ) : (
           <div className="table-card">
@@ -809,13 +942,13 @@ const TeachingPage = () => {
               <table>
                 <thead>
                   <tr>
-                    <th>Học hàm/Vị</th>
-                    <th>Họ tên Giảng viên</th>
-                    <th>Bộ môn</th>
-                    <th>Môn học</th>
+                    <SortableTh label="Học hàm/Vị" sortKey="title" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
+                    <SortableTh label="Họ tên Giảng viên" sortKey="lecturerName" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
+                    <SortableTh label="Bộ môn" sortKey="department" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
+                    <SortableTh label="Môn học" sortKey="subject" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
                     <th>Thư mục lưu trữ</th>
-                    <th>Năm học</th>
-                    <th style={{ textAlign: 'center' }}>Số giờ</th>
+                    <SortableTh label="Năm học" sortKey="year" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
+                    <SortableTh label="Số giờ" sortKey="hours" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} align="center" />
                     <th>File minh chứng</th>
                     <th style={{ textAlign: 'center' }}>Thao tác</th>
                   </tr>
@@ -823,9 +956,9 @@ const TeachingPage = () => {
                 <tbody>
                   {loading ? (
                     <tr><td colSpan={9}><div className="page-loading"><div className="spinner" /><span>Đang tải...</span></div></td></tr>
-                  ) : tableFilteredList.length === 0 ? (
+                  ) : pagedItems.length === 0 ? (
                     <tr><td colSpan={9}><div className="table-empty"><div className="table-empty-icon">📝</div><p>{search ? 'Không tìm thấy kết quả.' : 'Chưa có dữ liệu.'}</p></div></td></tr>
-                  ) : tableFilteredList.map(c => (
+                  ) : pagedItems.map(c => (
                     <tr key={c.id}>
                       <td>{c.title}</td>
                       <td><strong>{c.lecturerName}</strong></td>
@@ -857,6 +990,14 @@ const TeachingPage = () => {
                 </tbody>
               </table>
             </div>
+            <Pagination
+              page={page}
+              totalPages={totalPages}
+              totalItems={totalItems}
+              pageSize={pageSize}
+              onPageChange={setPage}
+              onPageSizeChange={setPageSize}
+            />
           </div>
         )
       )}
@@ -1069,6 +1210,41 @@ const TeachingPage = () => {
           />
         </div>
       </Modal>
+
+      <ExcelImportModal
+        isOpen={importModalOpen}
+        onClose={() => setImportModalOpen(false)}
+        title={tab === 'norm' ? 'Nhập danh sách Định mức Giảng dạy từ Excel' : 'Nhập danh sách Hợp đồng Giảng dạy từ Excel'}
+        templateFileName={tab === 'norm' ? 'Mau_Nhap_Dinh_Muc_Giang_Day.xlsx' : 'Mau_Nhap_Hop_Dong_Giang_Day.xlsx'}
+        folders={customFolders}
+        selectedYear={selectedYear}
+        currentFolderId={currentParentId}
+        sampleColumns={
+          tab === 'norm'
+            ? [
+                { key: 'title', label: 'Học hàm/Vị' },
+                { key: 'lecturerName', label: 'Họ tên Giảng viên' },
+                { key: 'department', label: 'Bộ môn' },
+                { key: 'academicYear', label: 'Năm học' },
+                { key: 'norm', label: 'Định mức (tiết)' },
+                { key: 'actual', label: 'Thực tế (tiết)' },
+              ]
+            : [
+                { key: 'title', label: 'Học hàm/Vị' },
+                { key: 'lecturerName', label: 'Họ tên Giảng viên' },
+                { key: 'department', label: 'Bộ môn' },
+                { key: 'subject', label: 'Môn học' },
+                { key: 'academicYear', label: 'Năm học' },
+                { key: 'hours', label: 'Số giờ giảng (tiết)' },
+              ]
+        }
+        sampleRows={
+          tab === 'norm'
+            ? [{ title: 'TS', lecturerName: 'Trần Văn Bình', department: 'Bộ môn CNPM', academicYear: defYear, norm: 270, actual: 310 }]
+            : [{ title: 'PGS.TS', lecturerName: 'Lê Thị Hoa', department: 'Bộ môn HTTT', subject: 'Phân tích thiết kế hệ thống', academicYear: defYear, hours: 45 }]
+        }
+        onImport={handleImportTeaching}
+      />
 
     </div>
   );

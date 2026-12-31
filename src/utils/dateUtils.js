@@ -1,6 +1,6 @@
 // src/utils/dateUtils.js
 // Tiện ích xử lý ngày tháng
-import { format, differenceInMonths, parseISO, isValid } from 'date-fns';
+import { format, differenceInMonths, differenceInCalendarDays, parseISO, isValid } from 'date-fns';
 import { vi } from 'date-fns/locale';
 
 /**
@@ -85,6 +85,27 @@ export const getContractBadge = (monthsLeft) => {
   if (monthsLeft <= 0) return { label: 'Đã hết hạn HĐ', variant: 'badge-danger' };
   if (monthsLeft <= 2) return { label: `Sắp hết hạn (${monthsLeft} tháng)`, variant: 'badge-warning' };
   return { label: `Còn ${monthsLeft} tháng`, variant: 'badge-success' };
+};
+
+/**
+ * Tính số ngày còn lại đến hạn xử lý (âm = quá hạn, 0 = hôm nay)
+ */
+export const getDeadlineDaysLeft = (deadlineStr) => {
+  if (!deadlineStr) return null;
+  const target = typeof deadlineStr === 'string' ? parseISO(deadlineStr) : new Date(deadlineStr);
+  if (!isValid(target)) return null;
+  return differenceInCalendarDays(target, new Date());
+};
+
+/**
+ * Trả về badge trạng thái hạn xử lý văn bản
+ */
+export const getDeadlineBadge = (daysLeft, isCompleted = false) => {
+  if (daysLeft === null || isCompleted) return null;
+  if (daysLeft < 0) return { label: `Quá hạn ${Math.abs(daysLeft)} ngày`, variant: 'badge-danger' };
+  if (daysLeft === 0) return { label: 'Hạn hôm nay', variant: 'badge-danger' };
+  if (daysLeft <= 2) return { label: `Còn ${daysLeft} ngày`, variant: 'badge-warning' };
+  return null;
 };
 
 /**

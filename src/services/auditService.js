@@ -26,6 +26,9 @@ export const logAction = async ({ action, module, detail, user }) => {
       userName: user?.displayName || user?.email || 'Ẩn danh',
       timestamp: serverTimestamp(),
     });
+    if (typeof window !== 'undefined' && action !== 'login' && action !== 'logout') {
+      window.dispatchEvent(new CustomEvent('epu:data-changed', { detail: { action, module } }));
+    }
   } catch (e) {
     // Không throw lỗi để không ảnh hưởng đến thao tác chính
     console.warn('Audit log error:', e);

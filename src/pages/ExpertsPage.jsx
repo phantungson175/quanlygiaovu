@@ -1,6 +1,6 @@
 // src/pages/ExpertsPage.jsx
 // Module 3: Quản lý Thỉnh giảng Chuyên gia (Phân cấp theo Năm & Thư mục tự do đa tầng)
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { getExperts, addExpert, updateExpert, deleteExpert } from '../services/expertService';
 import {
@@ -16,6 +16,10 @@ import StatCard from '../components/common/StatCard';
 import Modal from '../components/common/Modal';
 import FilePill from '../components/common/FilePill';
 import UploadArea from '../components/common/UploadArea';
+import ExcelImportModal from '../components/common/ExcelImportModal';
+import Pagination from '../components/common/Pagination';
+import SortableTh from '../components/common/SortableTh';
+import { useTableControls } from '../hooks/useTableControls';
 import { useConfirm } from '../context/ConfirmContext';
 import toast from 'react-hot-toast';
 
@@ -81,7 +85,10 @@ const ExpertsPage = () => {
   const [customFolders, setCustomFolders] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const [facultyFilter, setFacultyFilter] = useState('all');
+  const [contractFilter, setContractFilter] = useState('all');
   const [viewMode, setViewMode] = useState('folder'); // 'folder' | 'table'
+  const [importModalOpen, setImportModalOpen] = useState(false);
 
   // Quản lý đường dẫn thư mục đa tầng (Nested Subfolders)
   const [selectedYear, setSelectedYear] = useState(null);
@@ -159,6 +166,34 @@ const ExpertsPage = () => {
     return Array.from(set).sort((a, b) => b.localeCompare(a));
   }, [items, customYears]);
 
+  const applyExpertFilters = useCallback((list) => {
+    let result = list;
+    if (facultyFilter !== 'all') {
+      result = result.filter(e => e.faculty === facultyFilter);
+    }
+    if (contractFilter !== 'all') {
+      result = result.filter(e => {
+        if (contractFilter === 'expired') return e.monthsLeft !== null && e.monthsLeft <= 0;
+        if (contractFilter === 'warn') return e.monthsLeft !== null && e.monthsLeft > 0 && e.monthsLeft <= 2;
+        if (contractFilter === 'ok') return e.monthsLeft === null || e.monthsLeft > 2;
+        return true;
+      });
+    }
+    if (search.trim()) {
+      const q = search.toLowerCase();
+      result = result.filter(e =>
+        e.name?.toLowerCase().includes(q) ||
+        e.faculty?.toLowerCase().includes(q) ||
+        e.workplace?.toLowerCase().includes(q) ||
+        e.contractNo?.toLowerCase().includes(q) ||
+        e.cccd?.includes(q) ||
+        e.phone?.includes(q) ||
+        e.folderName?.toLowerCase().includes(q)
+      );
+    }
+    return result;
+  }, [facultyFilter, contractFilter, search]);
+
   // Lọc chuyên gia theo thư mục hiện tại
   const folderFiltered = useMemo(() => {
     let result = enriched;
@@ -168,40 +203,28 @@ const ExpertsPage = () => {
     if (currentParentId) {
       result = result.filter(e => e.folderId === currentParentId);
     }
-    if (search.trim()) {
-      const q = search.toLowerCase();
-      result = result.filter(e =>
-        e.name?.toLowerCase().includes(q) ||
-        e.faculty?.toLowerCase().includes(q) ||
-        e.workplace?.toLowerCase().includes(q) ||
-        e.contractNo?.toLowerCase().includes(q) ||
-        e.cccd?.includes(q) ||
-        e.phone?.includes(q) ||
-        e.folderName?.toLowerCase().includes(q)
-      );
-    }
-    return result;
-  }, [enriched, selectedYear, currentParentId, search]);
+    return applyExpertFilters(result);
+  }, [enriched, selectedYear, currentParentId, applyExpertFilters]);
 
   // Chế độ xem toàn bộ dạng bảng
   const tableFiltered = useMemo(() => {
-    let result = enriched;
-    if (search.trim()) {
-      const q = search.toLowerCase();
-      result = result.filter(e =>
-        e.name?.toLowerCase().includes(q) ||
-        e.faculty?.toLowerCase().includes(q) ||
-        e.workplace?.toLowerCase().includes(q) ||
-        e.contractNo?.toLowerCase().includes(q) ||
-        e.cccd?.includes(q) ||
-        e.phone?.includes(q) ||
-        e.folderName?.toLowerCase().includes(q)
-      );
-    }
-    return result;
-  }, [enriched, search]);
+    return applyExpertFilters(enriched);
+  }, [enriched, applyExpertFilters]);
 
   const activeFiltered = viewMode === 'folder' ? folderFiltered : tableFiltered;
+
+  const {
+    sortKey, sortDir, toggleSort,
+    page, setPage, pageSize, setPageSize,
+    totalItems, totalPages, sortedItems, pagedItems,
+  } = useTableControls(activeFiltered, {
+    defaultSortKey: 'name',
+    defaultSortDir: 'asc',
+    defaultPageSize: 15,
+    sorters: {
+      monthsLeft: e => e.monthsLeft ?? 999999,
+    },
+  });
 
   const stats = useMemo(() => ({
     total: enriched.length,
@@ -426,7 +449,7 @@ const ExpertsPage = () => {
     e.stopPropagation();
     const count = items.filter(i => i.folderId === f.id).length;
     const msg = count > 0
-      ? `Thư mục "${f.name}" đang chứa ${count} hồ sơ chuyên gia. Bạn có chắc muốn xóa thư mục này không?`
+      ? `Thư mục "${f.name}" đang chứa ${count} hồ sơ chuyên gia. Khi xóa thư mục, các hồ sơ bên trong sẽ được chuyển về thư mục gốc của Năm ${selectedYear}. Bạn có chắc chắn không?`
       : `Bạn có chắc muốn xóa thư mục "${f.name}"?`;
     const ok = await confirm({
       title: 'Xác nhận xóa thư mục chuyên gia',
@@ -438,12 +461,52 @@ const ExpertsPage = () => {
     if (!ok) return;
 
     try {
-      await deleteFolder(f.id, f.name, user, 'experts');
+      await deleteFolder(f.id, f.name, user, 'experts', 'experts');
       toast.success(`Đã xóa thư mục "${f.name}"!`);
+      await load();
       await loadSubfolders(selectedYear, currentParentId);
     } catch (err) {
       toast.error('Lỗi khi xóa: ' + err.message);
     }
+  };
+
+  const handleImportExperts = async (rows, folderInfo, onProgress) => {
+    const defaultYear = selectedYear || new Date().getFullYear().toString();
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      if (!r.name) continue;
+      const gender = r.gender === 'Nữ' ? 'Nữ' : 'Nam';
+      const startDate = r.startDate && /^\d{4}-\d{2}-\d{2}$/.test(r.startDate) ? r.startDate : todayStr();
+      const endDate = r.endDate && /^\d{4}-\d{2}-\d{2}$/.test(r.endDate) ? r.endDate : '';
+      const academicTitle = ACADEMIC_TITLES.includes(r.academicTitle) ? r.academicTitle : 'Không có';
+      const degree = DEGREES.includes(r.degree) ? r.degree : 'Tiến sĩ';
+      const titleDisplay = (academicTitle !== 'Không có' ? `${academicTitle}.` : '') +
+        (degree === 'Tiến sĩ' ? 'TS' : degree === 'Thạc sĩ' ? 'ThS' : degree === 'Cử nhân / Kỹ sư' ? 'CN' : '');
+
+      await addExpert({
+        ...EMPTY_FORM,
+        gender,
+        honorific: gender === 'Nữ' ? 'Bà' : 'Ông',
+        name: r.name,
+        academicTitle,
+        degree,
+        title: titleDisplay || degree,
+        faculty: r.faculty || FACULTIES[0],
+        workplace: r.workplace || '',
+        cccd: r.cccd || '',
+        phone: r.phone || '',
+        contractNo: r.contractNo || `HD-${defaultYear}-${i + 1}`,
+        contractSignDate: startDate,
+        startDate,
+        endDate,
+        year: r.year || (startDate.length >= 4 ? startDate.substring(0, 4) : defaultYear),
+        notes: r.notes || '',
+        folderId: folderInfo.folderId || null,
+        folderName: folderInfo.folderName || '',
+      }, null, user);
+      onProgress(i + 1, rows.length);
+    }
+    await load();
   };
 
   const handleAddCustomYear = () => {
@@ -467,7 +530,7 @@ const ExpertsPage = () => {
   const handleExportPDF = async () => {
     const t = toast.loading('Đang khởi tạo file PDF...');
     try {
-      await exportExpertsToPDF(activeFiltered);
+      await exportExpertsToPDF(sortedItems);
       toast.success('Xuất file PDF thành công!', { id: t });
     } catch (e) {
       console.error(e);
@@ -525,6 +588,28 @@ const ExpertsPage = () => {
           placeholder="Tìm theo họ tên, CCCD, SĐT, đơn vị, số HĐ, thư mục..."
         />
 
+        <select
+          className="filter-select"
+          value={facultyFilter}
+          onChange={e => setFacultyFilter(e.target.value)}
+          title="Lọc theo đơn vị tiếp nhận"
+        >
+          <option value="all">Tất cả đơn vị</option>
+          {FACULTIES.map(f => <option key={f} value={f}>{f}</option>)}
+        </select>
+
+        <select
+          className="filter-select"
+          value={contractFilter}
+          onChange={e => setContractFilter(e.target.value)}
+          title="Lọc theo thời hạn hợp đồng"
+        >
+          <option value="all">Mọi hạn hợp đồng</option>
+          <option value="expired">Đã hết hạn HĐ</option>
+          <option value="warn">Sắp hết hạn (≤ 2 tháng)</option>
+          <option value="ok">Còn hạn HĐ</option>
+        </select>
+
         {/* Nút tạo thư mục con (chỉ hiện khi đã chọn Năm trong chế độ Folder) */}
         {viewMode === 'folder' && selectedYear && (
           <button
@@ -547,10 +632,14 @@ const ExpertsPage = () => {
           </button>
         )}
 
+        <button className="btn btn-outline" onClick={() => setImportModalOpen(true)}>
+          📥 Nhập Excel
+        </button>
+
         <button className="btn btn-primary" onClick={openAdd}>+ Thêm mới Chuyên gia</button>
 
-        <button className="btn btn-outline btn-sm" onClick={() => exportExpertsToExcel(activeFiltered)} disabled={!activeFiltered.length}>Xuất Excel</button>
-        <button className="btn btn-outline btn-sm" onClick={handleExportPDF} disabled={!activeFiltered.length}>Xuất PDF</button>
+        <button className="btn btn-outline btn-sm" onClick={() => exportExpertsToExcel(sortedItems)} disabled={!sortedItems.length}>Xuất Excel</button>
+        <button className="btn btn-outline btn-sm" onClick={handleExportPDF} disabled={!sortedItems.length}>Xuất PDF</button>
       </div>
 
       {/* ================= GIAO DIỆN THƯ MỤC ================= */}
@@ -715,18 +804,18 @@ const ExpertsPage = () => {
                       <tr>
                         <th>STT</th>
                         <th style={{ textAlign: 'center' }}>Ông/Bà</th>
-                        <th>Họ và tên</th>
+                        <SortableTh label="Họ và tên" sortKey="name" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
                         <th>Giới tính</th>
                         <th>Ngày sinh</th>
                         <th>Học hàm / Học vị</th>
-                        <th>Đơn vị tiếp nhận</th>
+                        <SortableTh label="Đơn vị tiếp nhận" sortKey="faculty" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
                         <th>Thư mục lưu trữ</th>
                         <th>Nơi công tác chính</th>
                         <th>Số CCCD</th>
                         <th>Số ĐT</th>
-                        <th>Số HĐ</th>
-                        <th>Thời hạn HĐ</th>
-                        <th>Trạng thái HĐ</th>
+                        <SortableTh label="Số HĐ" sortKey="contractNo" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
+                        <SortableTh label="Thời hạn HĐ" sortKey="endDate" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
+                        <SortableTh label="Trạng thái HĐ" sortKey="monthsLeft" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
                         <th>File HĐ</th>
                         <th style={{ textAlign: 'center' }}>Thao tác</th>
                       </tr>
@@ -734,14 +823,14 @@ const ExpertsPage = () => {
                     <tbody>
                       {loading ? (
                         <tr><td colSpan={16}><div className="page-loading"><div className="spinner" /><span>Đang tải...</span></div></td></tr>
-                      ) : folderFiltered.length === 0 ? (
-                        <tr><td colSpan={16}><div className="table-empty"><p>{search ? 'Không tìm thấy kết quả phù hợp.' : 'Chưa có hồ sơ chuyên gia nào trong thư mục này. Nhấn "+ Thêm mới Chuyên gia" để lưu vào đây.'}</p></div></td></tr>
-                      ) : folderFiltered.map((e, index) => {
+                      ) : pagedItems.length === 0 ? (
+                        <tr><td colSpan={16}><div className="table-empty"><p>{search || facultyFilter !== 'all' || contractFilter !== 'all' ? 'Không tìm thấy kết quả phù hợp.' : 'Chưa có hồ sơ chuyên gia nào trong thư mục này. Nhấn "+ Thêm mới Chuyên gia" để lưu vào đây.'}</p></div></td></tr>
+                      ) : pagedItems.map((e, index) => {
                         const { label, variant } = getContractBadge(e.monthsLeft);
                         const rowCls = getWarningRowClass(e.monthsLeft, 2);
                         return (
                           <tr key={e.id} className={rowCls}>
-                            <td style={{ textAlign: 'center' }}>{index + 1}</td>
+                            <td style={{ textAlign: 'center' }}>{(page - 1) * pageSize + index + 1}</td>
                             <td style={{ textAlign: 'center', whiteSpace: 'nowrap' }}>
                               {e.honorific || (e.gender === 'Nữ' ? 'Bà' : 'Ông')}
                             </td>
@@ -796,6 +885,14 @@ const ExpertsPage = () => {
                     </tbody>
                   </table>
                 </div>
+                <Pagination
+                  page={page}
+                  totalPages={totalPages}
+                  totalItems={totalItems}
+                  pageSize={pageSize}
+                  onPageChange={setPage}
+                  onPageSizeChange={setPageSize}
+                />
               </div>
             </div>
           )}
@@ -809,16 +906,16 @@ const ExpertsPage = () => {
                 <tr>
                   <th>STT</th>
                   <th style={{ textAlign: 'center' }}>Ông/Bà</th>
-                  <th>Họ và tên</th>
-                  <th>Năm</th>
+                  <SortableTh label="Họ và tên" sortKey="name" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
+                  <SortableTh label="Năm" sortKey="yearCalculated" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
                   <th>Thư mục lưu trữ</th>
-                  <th>Đơn vị tiếp nhận</th>
+                  <SortableTh label="Đơn vị tiếp nhận" sortKey="faculty" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
                   <th>Học hàm / Học vị</th>
                   <th>Số CCCD</th>
                   <th>Số ĐT</th>
-                  <th>Số HĐ</th>
-                  <th>Thời hạn HĐ</th>
-                  <th>Trạng thái HĐ</th>
+                  <SortableTh label="Số HĐ" sortKey="contractNo" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
+                  <SortableTh label="Thời hạn HĐ" sortKey="endDate" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
+                  <SortableTh label="Trạng thái HĐ" sortKey="monthsLeft" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
                   <th>File HĐ</th>
                   <th style={{ textAlign: 'center' }}>Thao tác</th>
                 </tr>
@@ -826,14 +923,14 @@ const ExpertsPage = () => {
               <tbody>
                 {loading ? (
                   <tr><td colSpan={14}><div className="page-loading"><div className="spinner" /><span>Đang tải...</span></div></td></tr>
-                ) : tableFiltered.length === 0 ? (
-                  <tr><td colSpan={14}><div className="table-empty"><p>{search ? 'Không tìm thấy kết quả phù hợp.' : 'Chưa có hồ sơ chuyên gia nào. Nhấn "+ Thêm mới" để bắt đầu.'}</p></div></td></tr>
-                ) : tableFiltered.map((e, index) => {
+                ) : pagedItems.length === 0 ? (
+                  <tr><td colSpan={14}><div className="table-empty"><p>{search || facultyFilter !== 'all' || contractFilter !== 'all' ? 'Không tìm thấy kết quả phù hợp.' : 'Chưa có hồ sơ chuyên gia nào. Nhấn "+ Thêm mới" để bắt đầu.'}</p></div></td></tr>
+                ) : pagedItems.map((e, index) => {
                   const { label, variant } = getContractBadge(e.monthsLeft);
                   const rowCls = getWarningRowClass(e.monthsLeft, 2);
                   return (
                     <tr key={e.id} className={rowCls}>
-                      <td style={{ textAlign: 'center' }}>{index + 1}</td>
+                      <td style={{ textAlign: 'center' }}>{(page - 1) * pageSize + index + 1}</td>
                       <td style={{ textAlign: 'center', whiteSpace: 'nowrap' }}>
                         {e.honorific || (e.gender === 'Nữ' ? 'Bà' : 'Ông')}
                       </td>
@@ -886,6 +983,14 @@ const ExpertsPage = () => {
               </tbody>
             </table>
           </div>
+          <Pagination
+            page={page}
+            totalPages={totalPages}
+            totalItems={totalItems}
+            pageSize={pageSize}
+            onPageChange={setPage}
+            onPageSizeChange={setPageSize}
+          />
         </div>
       )}
 
@@ -1246,6 +1351,47 @@ const ExpertsPage = () => {
           </div>
         </Modal>
       )}
+
+      <ExcelImportModal
+        isOpen={importModalOpen}
+        onClose={() => setImportModalOpen(false)}
+        title="Nhập danh sách Chuyên gia Thỉnh giảng từ Excel"
+        templateFileName="Mau_Nhap_Chuyen_Gia.xlsx"
+        folders={customFolders}
+        selectedYear={selectedYear}
+        currentFolderId={currentParentId}
+        sampleColumns={[
+          { key: 'name', label: 'Họ và tên' },
+          { key: 'gender', label: 'Giới tính' },
+          { key: 'academicTitle', label: 'Học hàm' },
+          { key: 'degree', label: 'Học vị' },
+          { key: 'faculty', label: 'Đơn vị tiếp nhận' },
+          { key: 'workplace', label: 'Đơn vị công tác chính' },
+          { key: 'cccd', label: 'Số CCCD' },
+          { key: 'phone', label: 'Số điện thoại' },
+          { key: 'contractNo', label: 'Số hợp đồng' },
+          { key: 'startDate', label: 'Từ ngày (YYYY-MM-DD)' },
+          { key: 'endDate', label: 'Đến ngày (YYYY-MM-DD)' },
+          { key: 'notes', label: 'Ghi chú' },
+        ]}
+        sampleRows={[
+          {
+            name: 'Nguyễn Văn An',
+            gender: 'Nam',
+            academicTitle: 'PGS',
+            degree: 'Tiến sĩ',
+            faculty: FACULTIES[0],
+            workplace: 'Viện Công nghệ Thông tin',
+            cccd: '001082001234',
+            phone: '0912345678',
+            contractNo: 'HĐTG-2026-01',
+            startDate: todayStr(),
+            endDate: `${new Date().getFullYear() + 1}-06-30`,
+            notes: 'Mời giảng chuyên đề AI',
+          },
+        ]}
+        onImport={handleImportExperts}
+      />
 
     </div>
   );

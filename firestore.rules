@@ -21,6 +21,24 @@ service cloud.firestore {
       return isAdmin() || (hasUserDoc() && userDoc().get('canSyncGmail', false) == true);
     }
 
+    // Hồ sơ người dùng: chỉ Admin được sửa vai trò, trạng thái khóa, quyền Gmail và xóa tài khoản
+    match /users/{userId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && request.auth.uid == userId;
+      allow update: if isAdmin() || (
+        isSignedIn()
+        && request.auth.uid == userId
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'status', 'canSyncGmail'])
+      );
+      allow delete: if isAdmin();
+    }
+
+    // Nhật ký hoạt động: mọi người dùng đăng nhập được ghi log; chỉ Admin mới có quyền đọc, sửa, xóa
+    match /audit_logs/{logId} {
+      allow create: if isSignedIn();
+      allow read, update, delete: if isAdmin();
+    }
+
     // Văn bản đến và đi: chỉ tài khoản được Admin cấp quyền (hoặc Admin) mới được ghi bản ghi đồng bộ từ Gmail
     match /docs_incoming/{docId} {
       allow read, update, delete: if isSignedIn();
@@ -36,10 +54,13 @@ service cloud.firestore {
       );
     }
 
-    // Cho phép tài khoản đã đăng nhập đọc và ghi các phân hệ khác
+    // Các phân hệ nghiệp vụ khác (assets, scores, experts, teaching_*, custom_folders, file_chunks)
     match /{col}/{docId=**} {
-      allow read, write: if isSignedIn() && col != 'docs_incoming' && col != 'docs_outgoing';
+      allow read, write: if isSignedIn()
+        && col != 'users'
+        && col != 'audit_logs'
+        && col != 'docs_incoming'
+        && col != 'docs_outgoing';
     }
   }
 }
-

@@ -1,6 +1,6 @@
 // src/pages/ScoresPage.jsx
 // Module 2: Quản lý Điểm Đại học (Phân loại theo Năm & Người dùng tự do tạo Thư mục)
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { getScores, uploadScore, updateScore, deleteScore } from '../services/scoreService';
 import {
@@ -13,6 +13,9 @@ import StatCard from '../components/common/StatCard';
 import Modal from '../components/common/Modal';
 import FilePill from '../components/common/FilePill';
 import UploadArea from '../components/common/UploadArea';
+import Pagination from '../components/common/Pagination';
+import SortableTh from '../components/common/SortableTh';
+import { useTableControls } from '../hooks/useTableControls';
 import { downloadFileSafely } from '../services/storageHelper';
 import { useConfirm } from '../context/ConfirmContext';
 import toast from 'react-hot-toast';
@@ -33,6 +36,7 @@ const ScoresPage = () => {
   const [customFolders, setCustomFolders] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const [fileTypeFilter, setFileTypeFilter] = useState('all');
   const [viewMode, setViewMode] = useState('folder'); // 'folder' | 'table'
 
   // Quản lý đường dẫn thư mục đa tầng (Nested Subfolders)
@@ -112,14 +116,17 @@ const ScoresPage = () => {
     return Array.from(new Set([...defaultYears, ...customYears, ...dataYears]));
   }, [items, customYears]);
 
-  // Các file thuộc thư mục/năm hiện tại
-  const folderFilteredFiles = useMemo(() => {
-    let result = items;
-    if (selectedYear) {
-      result = result.filter(f => getScoreYear(f) === selectedYear);
-    }
-    if (currentParentId) {
-      result = result.filter(f => f.folderId === currentParentId);
+  const applyFileFilters = useCallback((list) => {
+    let result = list;
+    if (fileTypeFilter !== 'all') {
+      result = result.filter(f => {
+        const ft = (f.fileType || '').toLowerCase();
+        if (fileTypeFilter === 'excel') return ft === 'xlsx' || ft === 'xls';
+        if (fileTypeFilter === 'pdf') return ft === 'pdf';
+        if (fileTypeFilter === 'word') return ft === 'docx' || ft === 'doc';
+        if (fileTypeFilter === 'image') return ['jpg', 'jpeg', 'png', 'webp'].includes(ft);
+        return true;
+      });
     }
     if (search.trim()) {
       const q = search.toLowerCase();
@@ -131,7 +138,39 @@ const ScoresPage = () => {
       );
     }
     return result;
-  }, [items, selectedYear, currentParentId, search]);
+  }, [fileTypeFilter, search]);
+
+  // Các file thuộc thư mục/năm hiện tại
+  const folderFilteredFiles = useMemo(() => {
+    let result = items;
+    if (selectedYear) {
+      result = result.filter(f => getScoreYear(f) === selectedYear);
+    }
+    if (currentParentId) {
+      result = result.filter(f => f.folderId === currentParentId);
+    }
+    return applyFileFilters(result);
+  }, [items, selectedYear, currentParentId, applyFileFilters]);
+
+  const tableFilteredFiles = useMemo(() => {
+    return applyFileFilters(items);
+  }, [items, applyFileFilters]);
+
+  const activeFiles = viewMode === 'folder' ? folderFilteredFiles : tableFilteredFiles;
+
+  const {
+    sortKey, sortDir, toggleSort,
+    page, setPage, pageSize, setPageSize,
+    totalItems, totalPages, pagedItems,
+  } = useTableControls(activeFiles, {
+    defaultSortKey: 'createdAt',
+    defaultSortDir: 'desc',
+    defaultPageSize: 15,
+    sorters: {
+      year: f => getScoreYear(f),
+      fileSize: f => Number(f.fileSize) || 0,
+    },
+  });
 
   // Mở modal upload mới
   const openModal = () => {
@@ -272,7 +311,7 @@ const ScoresPage = () => {
     e.stopPropagation();
     const count = items.filter(i => i.folderId === f.id).length;
     const msg = count > 0
-      ? `Thư mục "${f.name}" đang chứa ${count} tệp tin điểm. Bạn có chắc muốn xóa thư mục này không?`
+      ? `Thư mục "${f.name}" đang chứa ${count} tệp tin điểm. Khi xóa thư mục, các file điểm bên trong sẽ được chuyển về thư mục gốc của Năm học ${selectedYear}. Bạn có chắc chắn không?`
       : `Bạn có chắc muốn xóa thư mục "${f.name}"?`;
     const ok = await confirm({
       title: 'Xác nhận xóa thư mục điểm',
@@ -284,8 +323,9 @@ const ScoresPage = () => {
     if (!ok) return;
 
     try {
-      await deleteFolder(f.id, f.name, user, 'scores');
+      await deleteFolder(f.id, f.name, user, 'scores', 'scores');
       toast.success(`Đã xóa thư mục "${f.name}"!`);
+      await load();
       await loadFolders(selectedYear, currentParentId);
     } catch (err) {
       toast.error('Lỗi khi xóa: ' + err.message);
@@ -346,6 +386,19 @@ const ScoresPage = () => {
           onChange={setSearch}
           placeholder="Tìm file theo tên môn, tên file, thư mục..."
         />
+
+        <select
+          className="filter-select"
+          value={fileTypeFilter}
+          onChange={e => setFileTypeFilter(e.target.value)}
+          title="Lọc theo định dạng tệp"
+        >
+          <option value="all">Tất cả định dạng</option>
+          <option value="excel">Excel (.xlsx, .xls)</option>
+          <option value="pdf">PDF (.pdf)</option>
+          <option value="word">Word (.docx, .doc)</option>
+          <option value="image">Ảnh scan (.jpg, .png)</option>
+        </select>
 
         {/* Nút tạo thư mục mới (chỉ hiện khi đã chọn năm học trong chế độ Folder) */}
         {viewMode === 'folder' && selectedYear && (
@@ -534,32 +587,32 @@ const ScoresPage = () => {
                   <table>
                     <thead>
                       <tr>
-                        <th>Tên file</th>
-                        <th>Tên môn học</th>
-                        <th>Năm học</th>
+                        <SortableTh label="Tên file" sortKey="fileName" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
+                        <SortableTh label="Tên môn học" sortKey="subjectName" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
+                        <SortableTh label="Năm học" sortKey="year" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
                         <th>Thư mục lưu trữ</th>
-                        <th>Ngày upload</th>
-                        <th>Dung lượng</th>
+                        <SortableTh label="Ngày upload" sortKey="createdAt" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
+                        <SortableTh label="Dung lượng" sortKey="fileSize" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
                         <th style={{ textAlign: 'center' }}>Thao tác</th>
                       </tr>
                     </thead>
                     <tbody>
                       {loading ? (
                         <tr><td colSpan={7}><div className="page-loading"><div className="spinner" /><span>Đang tải...</span></div></td></tr>
-                      ) : folderFilteredFiles.length === 0 ? (
+                      ) : pagedItems.length === 0 ? (
                         <tr>
                           <td colSpan={7}>
                             <div className="table-empty">
                               <div className="table-empty-icon">📊</div>
                               <p>
-                                {search
-                                  ? 'Không tìm thấy file phù hợp với từ khóa.'
+                                {search || fileTypeFilter !== 'all'
+                                  ? 'Không tìm thấy file phù hợp với bộ lọc.'
                                   : 'Thư mục này chưa có file điểm nào. Nhấn "+ Upload File Điểm" để tải lên.'}
                               </p>
                             </div>
                           </td>
                         </tr>
-                      ) : folderFilteredFiles.map(f => (
+                      ) : pagedItems.map(f => (
                         <tr key={f.id}>
                           <td><FilePill fileName={f.fileName} url={f.fileUrl} /></td>
                           <td><strong>{f.subjectName}</strong></td>
@@ -593,6 +646,14 @@ const ScoresPage = () => {
                     </tbody>
                   </table>
                 </div>
+                <Pagination
+                  page={page}
+                  totalPages={totalPages}
+                  totalItems={totalItems}
+                  pageSize={pageSize}
+                  onPageChange={setPage}
+                  onPageSizeChange={setPageSize}
+                />
               </div>
             </div>
           )}
@@ -604,23 +665,21 @@ const ScoresPage = () => {
             <table>
               <thead>
                 <tr>
-                  <th>Tên file</th>
-                  <th>Tên môn học</th>
-                  <th>Năm học</th>
+                  <SortableTh label="Tên file" sortKey="fileName" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
+                  <SortableTh label="Tên môn học" sortKey="subjectName" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
+                  <SortableTh label="Năm học" sortKey="year" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
                   <th>Thư mục</th>
-                  <th>Ngày upload</th>
-                  <th>Dung lượng</th>
+                  <SortableTh label="Ngày upload" sortKey="createdAt" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
+                  <SortableTh label="Dung lượng" sortKey="fileSize" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
                   <th style={{ textAlign: 'center' }}>Thao tác</th>
                 </tr>
               </thead>
               <tbody>
                 {loading ? (
                   <tr><td colSpan={7}><div className="page-loading"><div className="spinner" /><span>Đang tải...</span></div></td></tr>
-                ) : items.length === 0 ? (
-                  <tr><td colSpan={7}><div className="table-empty"><div className="table-empty-icon">📊</div><p>Chưa có file điểm nào.</p></div></td></tr>
-                ) : items
-                  .filter(f => !search || f.fileName?.toLowerCase().includes(search.toLowerCase()) || f.subjectName?.toLowerCase().includes(search.toLowerCase()) || f.folderName?.toLowerCase().includes(search.toLowerCase()))
-                  .map(f => (
+                ) : pagedItems.length === 0 ? (
+                  <tr><td colSpan={7}><div className="table-empty"><div className="table-empty-icon">📊</div><p>Không có file điểm phù hợp.</p></div></td></tr>
+                ) : pagedItems.map(f => (
                     <tr key={f.id}>
                       <td><FilePill fileName={f.fileName} url={f.fileUrl} /></td>
                       <td><strong>{f.subjectName}</strong></td>
@@ -654,6 +713,14 @@ const ScoresPage = () => {
               </tbody>
             </table>
           </div>
+          <Pagination
+            page={page}
+            totalPages={totalPages}
+            totalItems={totalItems}
+            pageSize={pageSize}
+            onPageChange={setPage}
+            onPageSizeChange={setPageSize}
+          />
         </div>
       )}
 

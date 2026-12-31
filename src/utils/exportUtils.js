@@ -93,6 +93,73 @@ export const exportIncomingDocsToExcel = (docs) => {
   XLSX.writeFile(wb, 'VanBanDen.xlsx');
 };
 
+/**
+ * Xuất danh sách văn bản đi ra Excel
+ */
+export const exportOutgoingDocsToExcel = (docs) => {
+  const data = docs.map((d, i) => ({
+    'STT': i + 1,
+    'Số ký hiệu': d.refNo,
+    'Ngày ban hành': formatDate(d.date),
+    'Nơi nhận': d.recipient,
+    'Trích yếu nội dung': d.summary,
+    'Người phụ trách': d.assignee || '',
+    'Hạn hồi đáp': formatDate(d.deadline),
+    'Trạng thái': d.status,
+    'Ghi chú': d.notes || '',
+  }));
+
+  const ws = XLSX.utils.json_to_sheet(data);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Văn bản đi');
+  XLSX.writeFile(wb, 'VanBanDi.xlsx');
+};
+
+/**
+ * Xuất danh sách khối lượng giảng dạy định mức ra Excel
+ */
+export const exportTeachingNormsToExcel = (norms) => {
+  const data = norms.map((n, i) => {
+    const diff = (n.actual || 0) - (n.norm || 0);
+    return {
+      'STT': i + 1,
+      'Học hàm/Vị': n.title || '',
+      'Họ tên Giảng viên': n.lecturerName,
+      'Bộ môn': n.department,
+      'Năm học': n.academicYear || '',
+      'Định mức (tiết)': n.norm ?? 0,
+      'Thực tế (tiết)': n.actual ?? 0,
+      'Chênh lệch (tiết)': diff,
+      'Kết luận': diff > 0 ? 'Vượt định mức' : diff < 0 ? 'Thiếu định mức' : 'Đủ định mức',
+    };
+  });
+
+  const ws = XLSX.utils.json_to_sheet(data);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Định mức giảng dạy');
+  XLSX.writeFile(wb, 'KhoiLuongDinhMuc.xlsx');
+};
+
+/**
+ * Xuất danh sách hợp đồng giảng dạy ra Excel
+ */
+export const exportTeachingContractsToExcel = (contracts) => {
+  const data = contracts.map((c, i) => ({
+    'STT': i + 1,
+    'Học hàm/Vị': c.title || '',
+    'Họ tên Giảng viên': c.lecturerName,
+    'Bộ môn': c.department,
+    'Môn học': c.subject || '',
+    'Năm học': c.academicYear || '',
+    'Số giờ giảng (tiết)': c.hours ?? 0,
+  }));
+
+  const ws = XLSX.utils.json_to_sheet(data);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Hợp đồng giảng dạy');
+  XLSX.writeFile(wb, 'KhoiLuongHopDong.xlsx');
+};
+
 // =============================================
 // XUẤT PDF CHUẨN TIẾNG VIỆT UNICODE (KHÔNG LỖI FONT)
 // =============================================
@@ -260,5 +327,78 @@ export const exportExpertsToPDF = async (experts) => {
       e.contractNo,
       `${formatDate(e.startDate)} - ${formatDate(e.endDate)}`,
     ]),
+  });
+};
+
+/**
+ * Xuất sổ văn bản đến / đi ra PDF
+ */
+export const exportDocumentsToPDF = async (docs, type = 'incoming') => {
+  const isIncoming = type === 'incoming';
+  await generateUnicodePdf({
+    title: isIncoming ? 'SỔ THEO DÕI VĂN BẢN ĐẾN' : 'SỔ THEO DÕI VĂN BẢN ĐI',
+    filename: isIncoming ? 'SoVanBanDen.pdf' : 'SoVanBanDi.pdf',
+    orientation: 'landscape',
+    columns: [
+      { header: 'STT', align: 'center', width: '42px' },
+      { header: 'Số ký hiệu', align: 'left', width: '110px' },
+      { header: isIncoming ? 'Ngày đến' : 'Ngày gửi', align: 'center', width: '90px' },
+      { header: isIncoming ? 'Nơi gửi' : 'Nơi nhận', align: 'left', width: '160px' },
+      { header: 'Trích yếu nội dung', align: 'left' },
+      { header: 'Phụ trách', align: 'left', width: '115px' },
+      { header: isIncoming ? 'Hạn xử lý' : 'Hạn hồi đáp', align: 'center', width: '90px' },
+      { header: 'Trạng thái', align: 'center', width: '105px' },
+    ],
+    rows: docs.map((d, i) => [
+      i + 1,
+      d.refNo,
+      formatDate(d.date),
+      isIncoming ? d.sender : d.recipient,
+      d.summary,
+      d.assignee || '—',
+      formatDate(d.deadline),
+      d.status,
+    ]),
+  });
+};
+
+/**
+ * Xuất bảng khối lượng giảng dạy (Định mức / Hợp đồng) ra PDF
+ */
+export const exportTeachingToPDF = async (items, type = 'norm') => {
+  const isNorm = type === 'norm';
+  await generateUnicodePdf({
+    title: isNorm ? 'BẢNG KÊ KHAI KHỐI LƯỢNG GIẢNG DẠY ĐỊNH MỨC' : 'BẢNG KÊ KHAI KHỐI LƯỢNG GIẢNG DẠY HỢP ĐỒNG',
+    filename: isNorm ? 'KhoiLuongDinhMuc.pdf' : 'KhoiLuongHopDong.pdf',
+    orientation: 'landscape',
+    columns: isNorm
+      ? [
+          { header: 'STT', align: 'center', width: '45px' },
+          { header: 'Học hàm/Vị', align: 'center', width: '90px' },
+          { header: 'Họ tên Giảng viên', align: 'left', width: '180px' },
+          { header: 'Bộ môn', align: 'left' },
+          { header: 'Năm học', align: 'center', width: '100px' },
+          { header: 'Định mức', align: 'center', width: '90px' },
+          { header: 'Thực tế', align: 'center', width: '90px' },
+          { header: 'Chênh lệch', align: 'center', width: '120px' },
+        ]
+      : [
+          { header: 'STT', align: 'center', width: '45px' },
+          { header: 'Học hàm/Vị', align: 'center', width: '95px' },
+          { header: 'Họ tên Giảng viên', align: 'left', width: '200px' },
+          { header: 'Bộ môn', align: 'left', width: '180px' },
+          { header: 'Môn học', align: 'left' },
+          { header: 'Năm học', align: 'center', width: '110px' },
+          { header: 'Số giờ (tiết)', align: 'center', width: '110px' },
+        ],
+    rows: isNorm
+      ? items.map((n, i) => {
+          const diff = (n.actual || 0) - (n.norm || 0);
+          const diffText = diff > 0 ? `+${diff} (Vượt)` : diff < 0 ? `${diff} (Thiếu)` : 'Đủ định mức';
+          return [i + 1, n.title || '—', n.lecturerName, n.department, n.academicYear || '—', n.norm ?? 0, n.actual ?? 0, diffText];
+        })
+      : items.map((c, i) => [
+          i + 1, c.title || '—', c.lecturerName, c.department, c.subject || '—', c.academicYear || '—', `${c.hours ?? 0} tiết`,
+        ]),
   });
 };

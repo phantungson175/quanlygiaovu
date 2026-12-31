@@ -200,7 +200,7 @@ const PrinterHotFolderModal = ({
   const handleImportAllNew = async () => {
     const unimported = scannedFiles.filter(f => !importedList.includes(f.name));
     if (unimported.length === 0) {
-      toast.info('Không có file scan mới nào cần nạp!');
+      toast('Không có file scan mới nào cần nạp!');
       return;
     }
 

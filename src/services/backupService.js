@@ -166,4 +166,7 @@ export const restoreFromBackup = async (backupData, mode = 'merge', onProgress =
   }
 
   onProgress(100, 'Phục hồi toàn bộ dữ liệu thành công!');
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('epu:data-changed', { detail: { action: 'restore', module: 'Sao lưu' } }));
+  }
 };

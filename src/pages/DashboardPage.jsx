@@ -1,93 +1,113 @@
 // src/pages/DashboardPage.jsx
-// Trang tổng quan - thống kê và cảnh báo tổng hợp
-import { useState, useEffect } from 'react';
+// Trang tổng quan - thống kê và cảnh báo tổng hợp (dùng chung nguồn dữ liệu từ App để tránh gọi trùng Firestore)
+import { useMemo } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { getAssets } from '../services/assetService';
-import { getExperts } from '../services/expertService';
-import { getIncomingDocs, getOutgoingDocs } from '../services/documentService';
-import { getDepreciationMonthsLeft, getContractMonthsLeft } from '../utils/dateUtils';
+import {
+  getDepreciationMonthsLeft,
+  getContractMonthsLeft,
+  getDeadlineDaysLeft,
+  formatDate,
+} from '../utils/dateUtils';
 import { format } from 'date-fns';
 import { vi } from 'date-fns/locale';
 
-const DashboardPage = ({ onNavigate }) => {
+const DashboardPage = ({ onNavigate, summaryData }) => {
   const { user } = useAuth();
-  const [stats, setStats] = useState({ assets: 0, experts: 0, inDocs: 0, outDocs: 0 });
-  const [alerts, setAlerts] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const assets = summaryData?.assets || [];
+  const experts = summaryData?.experts || [];
+  const inDocs = summaryData?.inDocs || [];
+  const outDocs = summaryData?.outDocs || [];
+  const loading = summaryData?.loading ?? true;
 
-  useEffect(() => {
-    const load = async () => {
-      try {
-        const [assets, experts, inDocs, outDocs] = await Promise.all([
-          getAssets(), getExperts(), getIncomingDocs(), getOutgoingDocs(),
-        ]);
+  const stats = useMemo(() => ({
+    assets: assets.length,
+    experts: experts.length,
+    inDocs: inDocs.length,
+    outDocs: outDocs.length,
+  }), [assets, experts, inDocs, outDocs]);
 
-        setStats({
-          assets: assets.length,
-          experts: experts.length,
-          inDocs: inDocs.length,
-          outDocs: outDocs.length,
+  const alerts = useMemo(() => {
+    if (loading) return [];
+    const alertList = [];
+
+    // 1. Tài sản sắp hết / đã hết khấu hao
+    assets.forEach(a => {
+      const ml = getDepreciationMonthsLeft(a.startDate, a.depreciationMonths);
+      if (ml !== null && ml <= 1) {
+        alertList.push({
+          type: ml <= 0 ? 'danger' : 'warning',
+          title: ml <= 0 ? 'Tài sản đã hết khấu hao' : 'Tài sản sắp hết khấu hao',
+          desc: `${a.name} (${a.code})${ml > 0 ? ` — còn ${ml} tháng` : ''}`,
+          page: 'assets',
         });
-
-        const alertList = [];
-
-        // Tài sản sắp hết khấu hao
-        assets.forEach(a => {
-          const ml = getDepreciationMonthsLeft(a.startDate, a.depreciationMonths);
-          if (ml !== null && ml <= 1) {
-            alertList.push({
-              type: ml <= 0 ? 'danger' : 'warning',
-              title: ml <= 0 ? 'Tài sản đã hết khấu hao' : 'Tài sản sắp hết khấu hao',
-              desc: `${a.name} (${a.code})${ml > 0 ? ` — còn ${ml} tháng` : ''}`,
-              page: 'assets',
-            });
-          }
-        });
-
-        // Hợp đồng thỉnh giảng sắp hết hạn
-        experts.forEach(e => {
-          const ml = getContractMonthsLeft(e.endDate);
-          if (ml !== null && ml <= 2) {
-            alertList.push({
-              type: ml <= 0 ? 'danger' : 'warning',
-              title: ml <= 0 ? 'Hợp đồng đã hết hạn' : 'Hợp đồng sắp hết hạn',
-              desc: `${e.title ? `${e.title} ` : ''}${e.name} — HĐ ${e.contractNo || '—'}${ml > 0 ? ` (còn ${ml} tháng)` : ''}`,
-              page: 'experts',
-            });
-          }
-        });
-
-        // Văn bản đến chưa xử lý
-        const unprocessed = inDocs.filter(d => d.status === 'Chưa xử lý');
-        if (unprocessed.length > 0) {
-          alertList.push({
-            type: 'info',
-            title: `${unprocessed.length} văn bản đến chưa xử lý`,
-            desc: unprocessed.slice(0, 2).map(d => d.refNo).join(', ') + (unprocessed.length > 2 ? '...' : ''),
-            page: 'documents',
-          });
-        }
-
-        // Văn bản đi chưa hồi đáp
-        const awaiting = outDocs.filter(d => d.status === 'Chưa hồi đáp');
-        if (awaiting.length > 0) {
-          alertList.push({
-            type: 'info',
-            title: `${awaiting.length} văn bản đi chờ hồi đáp`,
-            desc: awaiting.slice(0, 2).map(d => d.refNo).join(', ') + (awaiting.length > 2 ? '...' : ''),
-            page: 'documents',
-          });
-        }
-
-        setAlerts(alertList);
-      } catch (e) {
-        console.error(e);
-      } finally {
-        setLoading(false);
       }
-    };
-    load();
-  }, []);
+    });
+
+    // 2. Hợp đồng thỉnh giảng sắp hết hạn
+    experts.forEach(e => {
+      const ml = getContractMonthsLeft(e.endDate);
+      if (ml !== null && ml <= 2) {
+        alertList.push({
+          type: ml <= 0 ? 'danger' : 'warning',
+          title: ml <= 0 ? 'Hợp đồng đã hết hạn' : 'Hợp đồng sắp hết hạn',
+          desc: `${e.title ? `${e.title} ` : ''}${e.name} — HĐ ${e.contractNo || '—'}${ml > 0 ? ` (còn ${ml} tháng)` : ''}`,
+          page: 'experts',
+        });
+      }
+    });
+
+    // 3. Văn bản đến quá hạn / sắp hết hạn xử lý (deadline)
+    inDocs.forEach(d => {
+      if (d.status === 'Đã xử lý') return;
+      const dl = getDeadlineDaysLeft(d.deadline);
+      if (dl !== null && dl <= 2) {
+        alertList.push({
+          type: dl <= 0 ? 'danger' : 'warning',
+          title: dl < 0 ? `Văn bản đến quá hạn ${Math.abs(dl)} ngày` : (dl === 0 ? 'Văn bản đến hết hạn hôm nay' : `Văn bản đến sắp hết hạn (còn ${dl} ngày)`),
+          desc: `Số ${d.refNo} — ${d.summary || 'Không có trích yếu'} (Hạn: ${formatDate(d.deadline)})`,
+          page: 'documents',
+        });
+      }
+    });
+
+    // 4. Văn bản đi quá hạn / sắp đến hạn hồi đáp
+    outDocs.forEach(d => {
+      if (d.status === 'Đã hồi đáp') return;
+      const dl = getDeadlineDaysLeft(d.deadline);
+      if (dl !== null && dl <= 2) {
+        alertList.push({
+          type: dl <= 0 ? 'danger' : 'warning',
+          title: dl < 0 ? `Văn bản đi quá hạn hồi đáp ${Math.abs(dl)} ngày` : (dl === 0 ? 'Văn bản đi hết hạn hồi đáp hôm nay' : `Văn bản đi sắp đến hạn hồi đáp (còn ${dl} ngày)`),
+          desc: `Số ${d.refNo} — Nơi nhận: ${d.recipient || '—'} (Hạn: ${formatDate(d.deadline)})`,
+          page: 'documents',
+        });
+      }
+    });
+
+    // 5. Văn bản đến chưa xử lý
+    const unprocessed = inDocs.filter(d => d.status === 'Chưa xử lý');
+    if (unprocessed.length > 0) {
+      alertList.push({
+        type: 'info',
+        title: `${unprocessed.length} văn bản đến chưa xử lý`,
+        desc: unprocessed.slice(0, 2).map(d => d.refNo).join(', ') + (unprocessed.length > 2 ? '...' : ''),
+        page: 'documents',
+      });
+    }
+
+    // 6. Văn bản đi chưa hồi đáp
+    const awaiting = outDocs.filter(d => d.status === 'Chưa hồi đáp');
+    if (awaiting.length > 0) {
+      alertList.push({
+        type: 'info',
+        title: `${awaiting.length} văn bản đi chờ hồi đáp`,
+        desc: awaiting.slice(0, 2).map(d => d.refNo).join(', ') + (awaiting.length > 2 ? '...' : ''),
+        page: 'documents',
+      });
+    }
+
+    return alertList;
+  }, [assets, experts, inDocs, outDocs, loading]);
 
   const greeting = () => {
     const h = new Date().getHours();
@@ -96,7 +116,7 @@ const DashboardPage = ({ onNavigate }) => {
     return 'Chào buổi tối';
   };
 
-  const today = format(new Date(), "EEEE, dd/MM/yyyy", { locale: vi });
+  const today = format(new Date(), 'EEEE, dd/MM/yyyy', { locale: vi });
 
   return (
     <div>
@@ -160,8 +180,6 @@ const DashboardPage = ({ onNavigate }) => {
           ))}
         </div>
       )}
-
-
     </div>
   );
 };

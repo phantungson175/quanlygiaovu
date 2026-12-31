@@ -1,6 +1,6 @@
 // src/pages/DocumentsPage.jsx
 // Module 4: Quản lý Văn bản (Đến + Đi) với Thư mục tự do đa tầng (Nested Subfolders)
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { useAuth } from '../context/AuthContext';
 import {
   getIncomingDocs, addIncomingDoc, updateIncomingDoc, updateIncomingDocStatus, deleteIncomingDoc,
@@ -9,13 +9,21 @@ import {
 import {
   getFolders, createFolder, renameFolder, deleteFolder,
 } from '../services/folderService';
-import { formatDate, todayStr } from '../utils/dateUtils';
+import { formatDate, todayStr, getDeadlineDaysLeft, getDeadlineBadge } from '../utils/dateUtils';
+import {
+  exportIncomingDocsToExcel,
+  exportOutgoingDocsToExcel,
+  exportDocumentsToPDF,
+} from '../utils/exportUtils';
 import SearchBar from '../components/common/SearchBar';
 import StatCard from '../components/common/StatCard';
 import Modal from '../components/common/Modal';
 import FilePill from '../components/common/FilePill';
 import UploadArea from '../components/common/UploadArea';
 import GmailSyncModal from '../components/common/GmailSyncModal';
+import Pagination from '../components/common/Pagination';
+import SortableTh from '../components/common/SortableTh';
+import { useTableControls } from '../hooks/useTableControls';
 import { useConfirm } from '../context/ConfirmContext';
 import toast from 'react-hot-toast';
 
@@ -41,6 +49,8 @@ const DocumentsPage = () => {
   const [customFolders, setCustomFolders] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [deadlineFilter, setDeadlineFilter] = useState('all');
   const [viewMode, setViewMode] = useState('folder'); // 'folder' | 'table'
 
   // Quản lý đường dẫn thư mục đa tầng (Nested Subfolders)
@@ -124,6 +134,34 @@ const DocumentsPage = () => {
     return Array.from(new Set([...baseYears, ...customYears, ...dataYears])).sort((a, b) => b.localeCompare(a));
   }, [currentDocs, customYears]);
 
+  const applyDocFilters = useCallback((list) => {
+    let result = list;
+    if (statusFilter !== 'all') {
+      result = result.filter(d => d.status === statusFilter);
+    }
+    if (deadlineFilter !== 'all') {
+      result = result.filter(d => {
+        const isDone = d.status === 'Đã xử lý' || d.status === 'Đã hồi đáp';
+        const dl = getDeadlineDaysLeft(d.deadline);
+        if (deadlineFilter === 'overdue') return !isDone && dl !== null && dl < 0;
+        if (deadlineFilter === 'soon') return !isDone && dl !== null && dl >= 0 && dl <= 2;
+        return true;
+      });
+    }
+    if (search.trim()) {
+      const q = search.toLowerCase();
+      result = result.filter(d =>
+        d.refNo?.toLowerCase().includes(q) ||
+        d.summary?.toLowerCase().includes(q) ||
+        d.sender?.toLowerCase().includes(q) ||
+        d.recipient?.toLowerCase().includes(q) ||
+        d.assignee?.toLowerCase().includes(q) ||
+        d.folderName?.toLowerCase().includes(q)
+      );
+    }
+    return result;
+  }, [statusFilter, deadlineFilter, search]);
+
   // Lọc văn bản theo thư mục hiện tại
   const folderFilteredDocs = useMemo(() => {
     let result = currentDocs;
@@ -133,22 +171,33 @@ const DocumentsPage = () => {
     if (currentParentId) {
       result = result.filter(d => d.folderId === currentParentId);
     }
-    if (search.trim()) {
-      const q = search.toLowerCase();
-      result = result.filter(d =>
-        d.refNo?.toLowerCase().includes(q) ||
-        d.summary?.toLowerCase().includes(q) ||
-        d.sender?.toLowerCase().includes(q) ||
-        d.recipient?.toLowerCase().includes(q) ||
-        d.folderName?.toLowerCase().includes(q)
-      );
-    }
-    return result;
-  }, [currentDocs, selectedYear, currentParentId, search]);
+    return applyDocFilters(result);
+  }, [currentDocs, selectedYear, currentParentId, applyDocFilters]);
+
+  const tableFilteredDocs = useMemo(() => {
+    return applyDocFilters(currentDocs);
+  }, [currentDocs, applyDocFilters]);
+
+  const activeFilteredDocs = viewMode === 'folder' ? folderFilteredDocs : tableFilteredDocs;
+
+  const {
+    sortKey, sortDir, toggleSort,
+    page, setPage, pageSize, setPageSize,
+    totalItems, totalPages, sortedItems, pagedItems,
+  } = useTableControls(activeFilteredDocs, {
+    defaultSortKey: 'date',
+    defaultSortDir: 'desc',
+    defaultPageSize: 15,
+    sorters: {
+      partner: d => d.sender || d.recipient || '',
+      deadline: d => d.deadline || '9999-12-31',
+    },
+  });
 
   const handleTabChange = (nextTab) => {
     setTab(nextTab);
     setFolderPath([]);
+    setStatusFilter('all');
   };
 
   const openModal = () => {
@@ -325,11 +374,28 @@ const DocumentsPage = () => {
     if (!ok) return;
 
     try {
-      await deleteFolder(f.id, f.name, user, `docs_${tab}`);
+      await deleteFolder(f.id, f.name, user, `docs_${tab}`, tab === 'incoming' ? 'docs_incoming' : 'docs_outgoing');
       toast.success(`Đã xóa thư mục "${f.name}"!`);
+      await load();
       await loadSubfolders(selectedYear, currentParentId);
     } catch (err) {
       toast.error('Lỗi khi xóa: ' + err.message);
+    }
+  };
+
+  const handleExportExcel = () => {
+    if (tab === 'incoming') exportIncomingDocsToExcel(sortedItems);
+    else exportOutgoingDocsToExcel(sortedItems);
+  };
+
+  const handleExportPDF = async () => {
+    const t = toast.loading('Đang khởi tạo file PDF...');
+    try {
+      await exportDocumentsToPDF(sortedItems, tab);
+      toast.success('Xuất sổ văn bản PDF thành công!', { id: t });
+    } catch (e) {
+      console.error(e);
+      toast.error('Lỗi khi xuất PDF!', { id: t });
     }
   };
 
@@ -351,6 +417,69 @@ const DocumentsPage = () => {
 
   const unprocessedIn = inDocs.filter(d => d.status === 'Chưa xử lý').length;
   const awaitingOut = outDocs.filter(d => d.status === 'Chưa hồi đáp').length;
+  const overdueCount = useMemo(() => {
+    return currentDocs.filter(d => {
+      const isDone = d.status === 'Đã xử lý' || d.status === 'Đã hồi đáp';
+      const dl = getDeadlineDaysLeft(d.deadline);
+      return !isDone && dl !== null && dl < 0;
+    }).length;
+  }, [currentDocs]);
+
+  const renderDocRow = (d, showFolderBadge = true) => {
+    const isDone = d.status === 'Đã xử lý' || d.status === 'Đã hồi đáp';
+    const dlDays = getDeadlineDaysLeft(d.deadline);
+    const dlBadge = getDeadlineBadge(dlDays, isDone);
+    const rowCls = (!isDone && dlDays !== null && dlDays <= 0)
+      ? 'row-danger'
+      : ((d.status === 'Chưa xử lý' || d.status === 'Chưa hồi đáp') ? 'row-warning' : '');
+
+    return (
+      <tr key={d.id} className={rowCls}>
+        <td><strong style={{ fontFamily: 'monospace' }}>{d.refNo}</strong></td>
+        <td>{formatDate(d.date)}</td>
+        <td>{d.sender || d.recipient}</td>
+        <td style={{ maxWidth: 240 }}>{d.summary}</td>
+        <td>
+          {d.folderName ? (
+            <span className="badge badge-default">📂 {d.folderName}</span>
+          ) : (
+            <span className="text-muted">{showFolderBadge ? 'Thư mục chung' : '—'}</span>
+          )}
+        </td>
+        <td>{d.assignee || <span className="text-muted">—</span>}</td>
+        <td style={{ whiteSpace: 'nowrap' }}>
+          {d.deadline ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+              <span style={{ color: dlBadge?.variant === 'badge-danger' ? 'var(--danger)' : 'var(--text-primary)', fontWeight: 600 }}>
+                {formatDate(d.deadline)}
+              </span>
+              {dlBadge && <span className={`badge ${dlBadge.variant}`}>{dlBadge.label}</span>}
+            </div>
+          ) : <span className="text-muted">—</span>}
+        </td>
+        <td>
+          <select
+            className="form-control"
+            value={d.status}
+            onChange={e => handleUpdateStatus(d.id, e.target.value)}
+            style={{ padding: '4px 8px', fontSize: 12, width: 130 }}
+          >
+            {statuses.map(s => <option key={s}>{s}</option>)}
+          </select>
+        </td>
+        <td>
+          {d.fileName
+            ? <FilePill fileName={d.fileName} url={d.fileUrl} />
+            : <span className="text-muted">—</span>}
+        </td>
+        <td style={{ textAlign: 'center', whiteSpace: 'nowrap' }}>
+          <button className="btn btn-outline btn-xs" onClick={() => openEdit(d)}>Sửa</button>
+          {' '}
+          <button className="btn btn-danger btn-xs" onClick={() => handleDelete(d)}>Xóa</button>
+        </td>
+      </tr>
+    );
+  };
 
   return (
     <div>
@@ -367,6 +496,12 @@ const DocumentsPage = () => {
         <div className="alert alert-warning">
           <span>🔔</span>
           <span><strong>Nhắc việc:</strong> Có <strong>{unprocessedIn}</strong> văn bản đến chưa được xử lý. Vui lòng xử lý kịp thời.</span>
+        </div>
+      )}
+      {overdueCount > 0 && (
+        <div className="alert alert-danger">
+          <span>⏰</span>
+          <span><strong>Quá hạn xử lý:</strong> Có <strong>{overdueCount}</strong> {tab === 'incoming' ? 'văn bản đến' : 'văn bản đi'} đã quá hạn xử lý.</span>
         </div>
       )}
       {awaitingOut > 0 && (
@@ -410,6 +545,27 @@ const DocumentsPage = () => {
 
         <SearchBar value={search} onChange={setSearch} placeholder="Tìm theo số ký hiệu, trích yếu, nơi gửi/nhận..." />
 
+        <select
+          className="filter-select"
+          value={statusFilter}
+          onChange={e => setStatusFilter(e.target.value)}
+          title="Lọc theo trạng thái"
+        >
+          <option value="all">Tất cả trạng thái</option>
+          {statuses.map(s => <option key={s} value={s}>{s}</option>)}
+        </select>
+
+        <select
+          className="filter-select"
+          value={deadlineFilter}
+          onChange={e => setDeadlineFilter(e.target.value)}
+          title="Lọc theo hạn xử lý"
+        >
+          <option value="all">Mọi hạn xử lý</option>
+          <option value="overdue">Đã quá hạn</option>
+          <option value="soon">Sắp đến hạn (≤ 2 ngày)</option>
+        </select>
+
         {/* Nút tạo thư mục con (chỉ hiện khi đã chọn Năm trong chế độ Folder) */}
         {viewMode === 'folder' && selectedYear && (
           <button
@@ -432,7 +588,6 @@ const DocumentsPage = () => {
           </button>
         )}
 
-
         <button
           type="button"
           className="btn btn-outline"
@@ -444,6 +599,13 @@ const DocumentsPage = () => {
 
         <button className="btn btn-primary" onClick={openModal}>
           + Thêm {tab === 'incoming' ? 'Văn bản Đến' : 'Văn bản Đi'}
+        </button>
+
+        <button className="btn btn-outline btn-sm" onClick={handleExportExcel} disabled={!sortedItems.length}>
+          Xuất Excel
+        </button>
+        <button className="btn btn-outline btn-sm" onClick={handleExportPDF} disabled={!sortedItems.length}>
+          Xuất PDF
         </button>
       </div>
 
@@ -611,14 +773,14 @@ const DocumentsPage = () => {
                   <table>
                     <thead>
                       <tr>
-                        <th>Số ký hiệu</th>
-                        <th>Ngày</th>
-                        <th>{tab === 'incoming' ? 'Nơi gửi' : 'Nơi nhận'}</th>
+                        <SortableTh label="Số ký hiệu" sortKey="refNo" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
+                        <SortableTh label="Ngày" sortKey="date" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
+                        <SortableTh label={tab === 'incoming' ? 'Nơi gửi' : 'Nơi nhận'} sortKey="partner" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
                         <th>Trích yếu nội dung</th>
                         <th>Thư mục lưu trữ</th>
-                        <th>Người phụ trách</th>
-                        <th>Hạn xử lý</th>
-                        <th>Trạng thái</th>
+                        <SortableTh label="Người phụ trách" sortKey="assignee" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
+                        <SortableTh label="Hạn xử lý" sortKey="deadline" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
+                        <SortableTh label="Trạng thái" sortKey="status" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
                         <th>File đính kèm</th>
                         <th style={{ textAlign: 'center' }}>Thao tác</th>
                       </tr>
@@ -626,62 +788,31 @@ const DocumentsPage = () => {
                     <tbody>
                       {loading ? (
                         <tr><td colSpan={10}><div className="page-loading"><div className="spinner" /><span>Đang tải...</span></div></td></tr>
-                      ) : folderFilteredDocs.length === 0 ? (
+                      ) : pagedItems.length === 0 ? (
                         <tr>
                           <td colSpan={10}>
                             <div className="table-empty">
                               <div className="table-empty-icon">📄</div>
                               <p>
-                                {search
-                                  ? 'Không tìm thấy kết quả.'
+                                {search || statusFilter !== 'all' || deadlineFilter !== 'all'
+                                  ? 'Không tìm thấy kết quả phù hợp.'
                                   : 'Thư mục này hiện chưa có văn bản nào. Nhấn "+ Thêm" để tạo mới.'}
                               </p>
                             </div>
                           </td>
                         </tr>
-                      ) : folderFilteredDocs.map(d => {
-                        const rowCls = (d.status === 'Chưa xử lý' || d.status === 'Chưa hồi đáp') ? 'row-warning' : '';
-                        return (
-                          <tr key={d.id} className={rowCls}>
-                            <td><strong style={{ fontFamily: 'monospace' }}>{d.refNo}</strong></td>
-                            <td>{formatDate(d.date)}</td>
-                            <td>{d.sender || d.recipient}</td>
-                            <td style={{ maxWidth: 240 }}>{d.summary}</td>
-                            <td>
-                              {d.folderName ? (
-                                <span className="badge badge-default">📂 {d.folderName}</span>
-                              ) : (
-                                <span className="text-muted">Thư mục chung</span>
-                              )}
-                            </td>
-                            <td>{d.assignee || <span className="text-muted">—</span>}</td>
-                            <td>{d.deadline ? <span style={{ color: 'var(--danger)', fontWeight: 600 }}>{formatDate(d.deadline)}</span> : <span className="text-muted">—</span>}</td>
-                            <td>
-                              <select
-                                className="form-control"
-                                value={d.status}
-                                onChange={e => handleUpdateStatus(d.id, e.target.value)}
-                                style={{ padding: '4px 8px', fontSize: 12, width: 130 }}
-                              >
-                                {statuses.map(s => <option key={s}>{s}</option>)}
-                              </select>
-                            </td>
-                            <td>
-                              {d.fileName
-                                ? <FilePill fileName={d.fileName} url={d.fileUrl} />
-                                : <span className="text-muted">—</span>}
-                            </td>
-                            <td style={{ textAlign: 'center', whiteSpace: 'nowrap' }}>
-                              <button className="btn btn-outline btn-xs" onClick={() => openEdit(d)}>Sửa</button>
-                              {' '}
-                              <button className="btn btn-danger btn-xs" onClick={() => handleDelete(d)}>Xóa</button>
-                            </td>
-                          </tr>
-                        );
-                      })}
+                      ) : pagedItems.map(d => renderDocRow(d, true))}
                     </tbody>
                   </table>
                 </div>
+                <Pagination
+                  page={page}
+                  totalPages={totalPages}
+                  totalItems={totalItems}
+                  pageSize={pageSize}
+                  onPageChange={setPage}
+                  onPageSizeChange={setPageSize}
+                />
               </div>
             </div>
           )}
@@ -693,14 +824,14 @@ const DocumentsPage = () => {
             <table>
               <thead>
                 <tr>
-                  <th>Số ký hiệu</th>
-                  <th>Ngày</th>
-                  <th>{tab === 'incoming' ? 'Nơi gửi' : 'Nơi nhận'}</th>
+                  <SortableTh label="Số ký hiệu" sortKey="refNo" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
+                  <SortableTh label="Ngày" sortKey="date" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
+                  <SortableTh label={tab === 'incoming' ? 'Nơi gửi' : 'Nơi nhận'} sortKey="partner" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
                   <th>Trích yếu nội dung</th>
                   <th>Thư mục</th>
-                  <th>Người phụ trách</th>
-                  <th>Hạn xử lý</th>
-                  <th>Trạng thái</th>
+                  <SortableTh label="Người phụ trách" sortKey="assignee" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
+                  <SortableTh label="Hạn xử lý" sortKey="deadline" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
+                  <SortableTh label="Trạng thái" sortKey="status" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
                   <th>File đính kèm</th>
                   <th style={{ textAlign: 'center' }}>Thao tác</th>
                 </tr>
@@ -708,53 +839,20 @@ const DocumentsPage = () => {
               <tbody>
                 {loading ? (
                   <tr><td colSpan={10}><div className="page-loading"><div className="spinner" /><span>Đang tải...</span></div></td></tr>
-                ) : currentDocs.length === 0 ? (
-                  <tr><td colSpan={10}><div className="table-empty"><div className="table-empty-icon">📄</div><p>Chưa có văn bản nào.</p></div></td></tr>
-                ) : currentDocs
-                  .filter(d => !search || d.refNo?.toLowerCase().includes(search.toLowerCase()) || d.summary?.toLowerCase().includes(search.toLowerCase()) || d.folderName?.toLowerCase().includes(search.toLowerCase()))
-                  .map(d => {
-                    const rowCls = (d.status === 'Chưa xử lý' || d.status === 'Chưa hồi đáp') ? 'row-warning' : '';
-                    return (
-                      <tr key={d.id} className={rowCls}>
-                        <td><strong style={{ fontFamily: 'monospace' }}>{d.refNo}</strong></td>
-                        <td>{formatDate(d.date)}</td>
-                        <td>{d.sender || d.recipient}</td>
-                        <td style={{ maxWidth: 240 }}>{d.summary}</td>
-                        <td>
-                          {d.folderName ? (
-                            <span className="badge badge-default">📂 {d.folderName}</span>
-                          ) : (
-                            <span className="text-muted">—</span>
-                          )}
-                        </td>
-                        <td>{d.assignee || <span className="text-muted">—</span>}</td>
-                        <td>{d.deadline ? <span style={{ color: 'var(--danger)', fontWeight: 600 }}>{formatDate(d.deadline)}</span> : <span className="text-muted">—</span>}</td>
-                        <td>
-                          <select
-                            className="form-control"
-                            value={d.status}
-                            onChange={e => handleUpdateStatus(d.id, e.target.value)}
-                            style={{ padding: '4px 8px', fontSize: 12, width: 130 }}
-                          >
-                            {statuses.map(s => <option key={s}>{s}</option>)}
-                          </select>
-                        </td>
-                        <td>
-                          {d.fileName
-                            ? <FilePill fileName={d.fileName} url={d.fileUrl} />
-                            : <span className="text-muted">—</span>}
-                        </td>
-                        <td style={{ textAlign: 'center', whiteSpace: 'nowrap' }}>
-                          <button className="btn btn-outline btn-xs" onClick={() => openEdit(d)}>Sửa</button>
-                          {' '}
-                          <button className="btn btn-danger btn-xs" onClick={() => handleDelete(d)}>Xóa</button>
-                        </td>
-                      </tr>
-                    );
-                  })}
+                ) : pagedItems.length === 0 ? (
+                  <tr><td colSpan={10}><div className="table-empty"><div className="table-empty-icon">📄</div><p>Không tìm thấy văn bản phù hợp.</p></div></td></tr>
+                ) : pagedItems.map(d => renderDocRow(d, false))}
               </tbody>
             </table>
           </div>
+          <Pagination
+            page={page}
+            totalPages={totalPages}
+            totalItems={totalItems}
+            pageSize={pageSize}
+            onPageChange={setPage}
+            onPageSizeChange={setPageSize}
+          />
         </div>
       )}
 

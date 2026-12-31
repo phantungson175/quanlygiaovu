@@ -1,6 +1,6 @@
 // src/pages/AssetsPage.jsx
 // Module 1: Quản lý Tài sản (Phân cấp theo Năm & Thư mục tự do đa tầng)
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { getAssets, addAsset, updateAsset, deleteAsset } from '../services/assetService';
 import {
@@ -16,6 +16,10 @@ import StatCard from '../components/common/StatCard';
 import Modal from '../components/common/Modal';
 import FilePill from '../components/common/FilePill';
 import UploadArea from '../components/common/UploadArea';
+import ExcelImportModal from '../components/common/ExcelImportModal';
+import Pagination from '../components/common/Pagination';
+import SortableTh from '../components/common/SortableTh';
+import { useTableControls } from '../hooks/useTableControls';
 import { useConfirm } from '../context/ConfirmContext';
 import toast from 'react-hot-toast';
 
@@ -43,7 +47,10 @@ const AssetsPage = () => {
   const [customFolders, setCustomFolders] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const [conditionFilter, setConditionFilter] = useState('all');
+  const [depFilter, setDepFilter] = useState('all');
   const [viewMode, setViewMode] = useState('folder'); // 'folder' | 'table'
+  const [importModalOpen, setImportModalOpen] = useState(false);
 
   // Quản lý đường dẫn thư mục đa tầng (Nested Subfolders)
   const [selectedYear, setSelectedYear] = useState(null);
@@ -120,6 +127,32 @@ const AssetsPage = () => {
     return Array.from(new Set([...baseYears, ...customYears, ...dataYears])).sort((a, b) => b.localeCompare(a));
   }, [items, customYears]);
 
+  const applyFilters = useCallback((list) => {
+    let result = list;
+    if (conditionFilter !== 'all') {
+      result = result.filter(a => a.condition === conditionFilter);
+    }
+    if (depFilter !== 'all') {
+      result = result.filter(a => {
+        if (depFilter === 'expired') return a.monthsLeft !== null && a.monthsLeft <= 0;
+        if (depFilter === 'warn') return a.monthsLeft !== null && a.monthsLeft > 0 && a.monthsLeft <= 1;
+        if (depFilter === 'ok') return a.monthsLeft === null || a.monthsLeft > 1;
+        return true;
+      });
+    }
+    if (search.trim()) {
+      const q = search.toLowerCase();
+      result = result.filter(a =>
+        a.name?.toLowerCase().includes(q) ||
+        a.code?.toLowerCase().includes(q) ||
+        a.type?.toLowerCase().includes(q) ||
+        a.room?.toLowerCase().includes(q) ||
+        a.folderName?.toLowerCase().includes(q)
+      );
+    }
+    return result;
+  }, [conditionFilter, depFilter, search]);
+
   // Lọc tài sản theo thư mục hiện tại
   const folderFiltered = useMemo(() => {
     let result = enriched;
@@ -129,36 +162,30 @@ const AssetsPage = () => {
     if (currentParentId) {
       result = result.filter(a => a.folderId === currentParentId);
     }
-    if (search.trim()) {
-      const q = search.toLowerCase();
-      result = result.filter(a =>
-        a.name?.toLowerCase().includes(q) ||
-        a.code?.toLowerCase().includes(q) ||
-        a.type?.toLowerCase().includes(q) ||
-        a.room?.toLowerCase().includes(q) ||
-        a.folderName?.toLowerCase().includes(q)
-      );
-    }
-    return result;
-  }, [enriched, selectedYear, currentParentId, search]);
+    return applyFilters(result);
+  }, [enriched, selectedYear, currentParentId, applyFilters]);
 
   // Chế độ xem toàn bộ dạng bảng
   const tableFiltered = useMemo(() => {
-    let result = enriched;
-    if (search.trim()) {
-      const q = search.toLowerCase();
-      result = result.filter(a =>
-        a.name?.toLowerCase().includes(q) ||
-        a.code?.toLowerCase().includes(q) ||
-        a.type?.toLowerCase().includes(q) ||
-        a.room?.toLowerCase().includes(q) ||
-        a.folderName?.toLowerCase().includes(q)
-      );
-    }
-    return result;
-  }, [enriched, search]);
+    return applyFilters(enriched);
+  }, [enriched, applyFilters]);
 
   const activeFiltered = viewMode === 'folder' ? folderFiltered : tableFiltered;
+
+  const {
+    sortKey, sortDir, toggleSort,
+    page, setPage, pageSize, setPageSize,
+    totalItems, totalPages, sortedItems, pagedItems,
+  } = useTableControls(activeFiltered, {
+    defaultSortKey: 'code',
+    defaultSortDir: 'asc',
+    defaultPageSize: 15,
+    sorters: {
+      monthsLeft: a => a.monthsLeft ?? 999999,
+      quantity: a => Number(a.quantity) || 0,
+      depreciationMonths: a => Number(a.depreciationMonths) || 0,
+    },
+  });
 
   const stats = useMemo(() => ({
     total: enriched.length,
@@ -302,7 +329,7 @@ const AssetsPage = () => {
     e.stopPropagation();
     const count = items.filter(a => a.folderId === f.id).length;
     const msg = count > 0
-      ? `Thư mục "${f.name}" đang chứa ${count} tài sản. Bạn có chắc muốn xóa thư mục này không?`
+      ? `Thư mục "${f.name}" đang chứa ${count} tài sản. Khi xóa thư mục, các tài sản bên trong sẽ được chuyển về thư mục gốc của Năm ${selectedYear}. Bạn có chắc chắn không?`
       : `Bạn có chắc muốn xóa thư mục "${f.name}"?`;
     const ok = await confirm({
       title: 'Xác nhận xóa thư mục tài sản',
@@ -314,12 +341,38 @@ const AssetsPage = () => {
     if (!ok) return;
 
     try {
-      await deleteFolder(f.id, f.name, user, 'assets');
+      await deleteFolder(f.id, f.name, user, 'assets', 'assets');
       toast.success(`Đã xóa thư mục "${f.name}"!`);
+      await load();
       await loadSubfolders(selectedYear, currentParentId);
     } catch (err) {
       toast.error('Lỗi khi xóa: ' + err.message);
     }
+  };
+
+  const handleImportAssets = async (rows, folderInfo, onProgress) => {
+    const defaultYear = selectedYear || new Date().getFullYear().toString();
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      if (!r.code && !r.name) continue;
+      const startDate = r.startDate && /^\d{4}-\d{2}-\d{2}$/.test(r.startDate) ? r.startDate : todayStr();
+      await addAsset({
+        code: r.code || `TS-${Date.now()}-${i + 1}`,
+        name: r.name || 'Tài sản nhập từ Excel',
+        type: ASSET_TYPES.includes(r.type) ? r.type : 'Thiết bị điện tử',
+        quantity: parseInt(r.quantity, 10) || 1,
+        room: r.room || '',
+        startDate,
+        year: r.year || startDate.substring(0, 4) || defaultYear,
+        depreciationMonths: parseInt(r.depreciationMonths, 10) || 36,
+        condition: CONDITIONS.includes(r.condition) ? r.condition : 'Tốt',
+        notes: r.notes || '',
+        folderId: folderInfo.folderId || null,
+        folderName: folderInfo.folderName || '',
+      }, null, user);
+      onProgress(i + 1, rows.length);
+    }
+    await load();
   };
 
   const handleAddCustomYear = () => {
@@ -343,7 +396,7 @@ const AssetsPage = () => {
   const handleExportPDF = async () => {
     const t = toast.loading('Đang khởi tạo file PDF...');
     try {
-      await exportAssetsToPDF(activeFiltered);
+      await exportAssetsToPDF(sortedItems);
       toast.success('Xuất file PDF thành công!', { id: t });
     } catch (e) {
       console.error(e);
@@ -401,6 +454,28 @@ const AssetsPage = () => {
           placeholder="Tìm theo tên, mã, loại tài sản, phòng, thư mục..."
         />
 
+        <select
+          className="filter-select"
+          value={conditionFilter}
+          onChange={e => setConditionFilter(e.target.value)}
+          title="Lọc theo tình trạng sử dụng"
+        >
+          <option value="all">Tất cả tình trạng</option>
+          {CONDITIONS.map(c => <option key={c} value={c}>{c}</option>)}
+        </select>
+
+        <select
+          className="filter-select"
+          value={depFilter}
+          onChange={e => setDepFilter(e.target.value)}
+          title="Lọc theo hạn khấu hao"
+        >
+          <option value="all">Mọi hạn khấu hao</option>
+          <option value="expired">Đã hết khấu hao</option>
+          <option value="warn">Sắp hết (≤ 1 tháng)</option>
+          <option value="ok">Còn hạn khấu hao</option>
+        </select>
+
         {/* Nút tạo thư mục con (chỉ hiện khi đã chọn Năm trong chế độ Folder) */}
         {viewMode === 'folder' && selectedYear && (
           <button
@@ -423,12 +498,16 @@ const AssetsPage = () => {
           </button>
         )}
 
+        <button className="btn btn-outline" onClick={() => setImportModalOpen(true)}>
+          📥 Nhập Excel
+        </button>
+
         <button className="btn btn-primary" onClick={openAdd}>+ Thêm mới Tài sản</button>
 
-        <button className="btn btn-outline btn-sm" onClick={() => exportAssetsToExcel(activeFiltered)} disabled={!activeFiltered.length}>
+        <button className="btn btn-outline btn-sm" onClick={() => exportAssetsToExcel(sortedItems)} disabled={!sortedItems.length}>
           Xuất Excel
         </button>
-        <button className="btn btn-outline btn-sm" onClick={handleExportPDF} disabled={!activeFiltered.length}>
+        <button className="btn btn-outline btn-sm" onClick={handleExportPDF} disabled={!sortedItems.length}>
           Xuất PDF
         </button>
       </div>
@@ -593,16 +672,16 @@ const AssetsPage = () => {
                   <table>
                     <thead>
                       <tr>
-                        <th>Mã tài sản</th>
-                        <th>Tên tài sản</th>
-                        <th>Loại</th>
-                        <th style={{ textAlign: 'center' }}>Số lượng</th>
-                        <th>Phòng sử dụng</th>
+                        <SortableTh label="Mã tài sản" sortKey="code" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
+                        <SortableTh label="Tên tài sản" sortKey="name" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
+                        <SortableTh label="Loại" sortKey="type" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
+                        <SortableTh label="Số lượng" sortKey="quantity" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} align="center" />
+                        <SortableTh label="Phòng sử dụng" sortKey="room" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
                         <th>Thư mục lưu trữ</th>
-                        <th>Ngày đưa vào SD</th>
+                        <SortableTh label="Ngày đưa vào SD" sortKey="startDate" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
                         <th>Khấu hao</th>
-                        <th>Trạng thái khấu hao</th>
-                        <th>Tình trạng</th>
+                        <SortableTh label="Trạng thái khấu hao" sortKey="monthsLeft" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
+                        <SortableTh label="Tình trạng" sortKey="condition" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
                         <th>Biên bản / File</th>
                         <th>Ghi chú</th>
                         <th style={{ textAlign: 'center' }}>Thao tác</th>
@@ -611,9 +690,9 @@ const AssetsPage = () => {
                     <tbody>
                       {loading ? (
                         <tr><td colSpan={13}><div className="page-loading"><div className="spinner" /><span>Đang tải...</span></div></td></tr>
-                      ) : folderFiltered.length === 0 ? (
-                        <tr><td colSpan={13}><div className="table-empty"><div className="table-empty-icon">🏢</div><p>{search ? 'Không tìm thấy kết quả phù hợp.' : 'Chưa có tài sản nào trong thư mục này. Nhấn "+ Thêm mới Tài sản" để lưu trữ vào đây.'}</p></div></td></tr>
-                      ) : folderFiltered.map(a => {
+                      ) : pagedItems.length === 0 ? (
+                        <tr><td colSpan={13}><div className="table-empty"><div className="table-empty-icon">🏢</div><p>{search || conditionFilter !== 'all' || depFilter !== 'all' ? 'Không tìm thấy kết quả phù hợp.' : 'Chưa có tài sản nào trong thư mục này. Nhấn "+ Thêm mới Tài sản" để lưu trữ vào đây.'}</p></div></td></tr>
+                      ) : pagedItems.map(a => {
                         const { label, variant } = getDepreciationBadge(a.monthsLeft);
                         const rowCls = getWarningRowClass(a.monthsLeft, 1);
                         const condMap = { 'Tốt': 'badge-success', 'Bình thường': 'badge-info', 'Cần bảo trì': 'badge-warning', 'Hỏng': 'badge-danger', 'Đã thanh lý': 'badge-default' };
@@ -650,6 +729,14 @@ const AssetsPage = () => {
                     </tbody>
                   </table>
                 </div>
+                <Pagination
+                  page={page}
+                  totalPages={totalPages}
+                  totalItems={totalItems}
+                  pageSize={pageSize}
+                  onPageChange={setPage}
+                  onPageSizeChange={setPageSize}
+                />
               </div>
             </div>
           )}
@@ -661,17 +748,17 @@ const AssetsPage = () => {
             <table>
               <thead>
                 <tr>
-                  <th>Mã tài sản</th>
-                  <th>Tên tài sản</th>
-                  <th>Loại</th>
-                  <th style={{ textAlign: 'center' }}>Số lượng</th>
-                  <th>Phòng sử dụng</th>
-                  <th>Năm</th>
+                  <SortableTh label="Mã tài sản" sortKey="code" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
+                  <SortableTh label="Tên tài sản" sortKey="name" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
+                  <SortableTh label="Loại" sortKey="type" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
+                  <SortableTh label="Số lượng" sortKey="quantity" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} align="center" />
+                  <SortableTh label="Phòng sử dụng" sortKey="room" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
+                  <SortableTh label="Năm" sortKey="yearCalculated" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
                   <th>Thư mục lưu trữ</th>
-                  <th>Ngày đưa vào SD</th>
+                  <SortableTh label="Ngày đưa vào SD" sortKey="startDate" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
                   <th>Khấu hao</th>
-                  <th>Trạng thái khấu hao</th>
-                  <th>Tình trạng</th>
+                  <SortableTh label="Trạng thái khấu hao" sortKey="monthsLeft" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
+                  <SortableTh label="Tình trạng" sortKey="condition" currentKey={sortKey} currentDir={sortDir} onSort={toggleSort} />
                   <th>Biên bản / File</th>
                   <th>Ghi chú</th>
                   <th style={{ textAlign: 'center' }}>Thao tác</th>
@@ -680,9 +767,9 @@ const AssetsPage = () => {
               <tbody>
                 {loading ? (
                   <tr><td colSpan={14}><div className="page-loading"><div className="spinner" /><span>Đang tải...</span></div></td></tr>
-                ) : tableFiltered.length === 0 ? (
-                  <tr><td colSpan={14}><div className="table-empty"><div className="table-empty-icon">🏢</div><p>{search ? 'Không tìm thấy kết quả phù hợp.' : 'Chưa có tài sản nào. Nhấn "+ Thêm mới" để bắt đầu.'}</p></div></td></tr>
-                ) : tableFiltered.map(a => {
+                ) : pagedItems.length === 0 ? (
+                  <tr><td colSpan={14}><div className="table-empty"><div className="table-empty-icon">🏢</div><p>{search || conditionFilter !== 'all' || depFilter !== 'all' ? 'Không tìm thấy kết quả phù hợp.' : 'Chưa có tài sản nào. Nhấn "+ Thêm mới" để bắt đầu.'}</p></div></td></tr>
+                ) : pagedItems.map(a => {
                   const { label, variant } = getDepreciationBadge(a.monthsLeft);
                   const rowCls = getWarningRowClass(a.monthsLeft, 1);
                   const condMap = { 'Tốt': 'badge-success', 'Bình thường': 'badge-info', 'Cần bảo trì': 'badge-warning', 'Hỏng': 'badge-danger', 'Đã thanh lý': 'badge-default' };
@@ -720,6 +807,14 @@ const AssetsPage = () => {
               </tbody>
             </table>
           </div>
+          <Pagination
+            page={page}
+            totalPages={totalPages}
+            totalItems={totalItems}
+            pageSize={pageSize}
+            onPageChange={setPage}
+            onPageSizeChange={setPageSize}
+          />
         </div>
       )}
 
@@ -900,6 +995,41 @@ const AssetsPage = () => {
           <textarea className="form-control" rows={2} value={form.notes} onChange={e => setF('notes', e.target.value)} />
         </div>
       </Modal>
+
+      <ExcelImportModal
+        isOpen={importModalOpen}
+        onClose={() => setImportModalOpen(false)}
+        title="Nhập danh sách Tài sản từ Excel"
+        templateFileName="Mau_Nhap_Tai_San.xlsx"
+        folders={customFolders}
+        selectedYear={selectedYear}
+        currentFolderId={currentParentId}
+        sampleColumns={[
+          { key: 'code', label: 'Mã tài sản' },
+          { key: 'name', label: 'Tên tài sản' },
+          { key: 'type', label: 'Loại tài sản' },
+          { key: 'quantity', label: 'Số lượng' },
+          { key: 'room', label: 'Phòng sử dụng' },
+          { key: 'startDate', label: 'Ngày đưa vào SD (YYYY-MM-DD)' },
+          { key: 'depreciationMonths', label: 'Khấu hao (tháng)' },
+          { key: 'condition', label: 'Tình trạng' },
+          { key: 'notes', label: 'Ghi chú' },
+        ]}
+        sampleRows={[
+          {
+            code: 'TS-CNTT-01',
+            name: 'Máy chiếu Epson EB-X51',
+            type: 'Thiết bị giảng dạy',
+            quantity: 2,
+            room: 'Phòng A301',
+            startDate: todayStr(),
+            depreciationMonths: 36,
+            condition: 'Tốt',
+            notes: 'Trang bị mới',
+          },
+        ]}
+        onImport={handleImportAssets}
+      />
 
     </div>
   );

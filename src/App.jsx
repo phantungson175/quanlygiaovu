@@ -1,12 +1,17 @@
 // src/App.jsx
 // Root component - điều phối auth + routing + notifications
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { Toaster } from 'react-hot-toast';
 import { useAuth } from './context/AuthContext';
 import { getAssets } from './services/assetService';
 import { getExperts } from './services/expertService';
 import { getIncomingDocs, getOutgoingDocs } from './services/documentService';
-import { getDepreciationMonthsLeft, getContractMonthsLeft, formatDate } from './utils/dateUtils';
+import {
+  getDepreciationMonthsLeft,
+  getContractMonthsLeft,
+  getDeadlineDaysLeft,
+  formatDate,
+} from './utils/dateUtils';
 
 // Layout
 import Sidebar from './components/layout/Sidebar';
@@ -33,14 +38,29 @@ const App = () => {
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [notifications, setNotifications] = useState([]);
   const [docBadge, setDocBadge] = useState(0);
+  const [summaryData, setSummaryData] = useState({
+    assets: [],
+    experts: [],
+    inDocs: [],
+    outDocs: [],
+    loading: true,
+  });
 
-  // Build notifications từ dữ liệu thực
-  const buildNotifications = async () => {
-    if (!user) return;
+  // Build notifications & chia sẻ dữ liệu tổng quan từ Firestore (chỉ tải lại khi có biến động dữ liệu)
+  const buildNotifications = useCallback(async () => {
+    if (!user || !user.emailVerified) return;
     try {
       const [assets, experts, inDocs, outDocs] = await Promise.all([
         getAssets(), getExperts(), getIncomingDocs(), getOutgoingDocs(),
       ]);
+
+      setSummaryData({
+        assets,
+        experts,
+        inDocs,
+        outDocs,
+        loading: false,
+      });
 
       const notifs = [];
 
@@ -88,7 +108,30 @@ const App = () => {
         }
       });
 
-      // 3. Cảnh báo Văn bản đến chưa xử lý
+      // 3. Cảnh báo Văn bản đến quá hạn / sắp đến hạn xử lý (deadline)
+      inDocs.forEach(d => {
+        if (d.status === 'Đã xử lý') return;
+        const dl = getDeadlineDaysLeft(d.deadline);
+        if (dl !== null && dl <= 2) {
+          const isOverdue = dl < 0;
+          notifs.push({
+            id: `doc-in-dl-${d.id}`,
+            type: dl <= 0 ? 'danger' : 'warning',
+            category: 'Hạn văn bản',
+            categoryColor: dl <= 0 ? '#b91c1c' : '#b45309',
+            categoryBg: dl <= 0 ? '#fee2e2' : '#fef3c7',
+            icon: '⏰',
+            badgeText: isOverdue ? `Quá hạn ${Math.abs(dl)} ngày` : (dl === 0 ? 'Hạn hôm nay' : `Còn ${dl} ngày`),
+            title: isOverdue ? `Văn bản đến đã quá hạn: ${d.refNo}` : `Văn bản đến sắp hết hạn: ${d.refNo}`,
+            desc: `Trích yếu: ${d.summary || 'Không có trích yếu'} · Hạn xử lý: ${formatDate(d.deadline)}`,
+            page: 'documents',
+            time: formatDate(d.deadline),
+            unread: true,
+          });
+        }
+      });
+
+      // 4. Cảnh báo Văn bản đến chưa xử lý
       const unprocessed = inDocs.filter(d => d.status === 'Chưa xử lý');
       if (unprocessed.length > 0) {
         unprocessed.slice(0, 5).forEach(d => {
@@ -109,8 +152,30 @@ const App = () => {
         });
       }
 
-      // 4. Cảnh báo Văn bản đi đang chờ phản hồi
+      // 5. Cảnh báo Văn bản đi chờ phản hồi / quá hạn hồi đáp
       const awaiting = outDocs.filter(d => d.status === 'Chưa hồi đáp');
+      outDocs.forEach(d => {
+        if (d.status === 'Đã hồi đáp') return;
+        const dl = getDeadlineDaysLeft(d.deadline);
+        if (dl !== null && dl <= 2) {
+          const isOverdue = dl < 0;
+          notifs.push({
+            id: `doc-out-dl-${d.id}`,
+            type: dl <= 0 ? 'danger' : 'warning',
+            category: 'Hạn hồi đáp',
+            categoryColor: dl <= 0 ? '#b91c1c' : '#b45309',
+            categoryBg: dl <= 0 ? '#fee2e2' : '#fef3c7',
+            icon: '⏰',
+            badgeText: isOverdue ? `Quá hạn ${Math.abs(dl)} ngày` : (dl === 0 ? 'Hạn hôm nay' : `Còn ${dl} ngày`),
+            title: isOverdue ? `Văn bản đi quá hạn hồi đáp: ${d.refNo}` : `Văn bản đi sắp đến hạn hồi đáp: ${d.refNo}`,
+            desc: `Nơi nhận: ${d.recipient || 'Đơn vị nhận'} · Hạn: ${formatDate(d.deadline)}`,
+            page: 'documents',
+            time: formatDate(d.deadline),
+            unread: true,
+          });
+        }
+      });
+
       if (awaiting.length > 0) {
         awaiting.slice(0, 5).forEach(d => {
           notifs.push({
@@ -134,12 +199,32 @@ const App = () => {
       setDocBadge(unprocessed.length + awaiting.length);
     } catch (e) {
       console.warn('Notification build error:', e);
+      setSummaryData(prev => ({ ...prev, loading: false }));
     }
-  };
+  }, [user]);
 
   useEffect(() => {
-    if (user) buildNotifications();
-  }, [user, currentPage]);
+    if (user && user.emailVerified) {
+      buildNotifications();
+    }
+  }, [user, buildNotifications]);
+
+  // Lắng nghe sự kiện dữ liệu thay đổi từ các module để làm mới thông báo tự động mà không gọi lại khi chỉ chuyển trang
+  useEffect(() => {
+    if (!user || !user.emailVerified) return undefined;
+    let timer = null;
+    const handleDataChanged = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        buildNotifications();
+      }, 300);
+    };
+    window.addEventListener('epu:data-changed', handleDataChanged);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('epu:data-changed', handleDataChanged);
+    };
+  }, [user, buildNotifications]);
 
   if (loading) {
     return (
@@ -157,16 +242,16 @@ const App = () => {
 
   const renderPage = () => {
     switch (currentPage) {
-      case 'dashboard':  return <DashboardPage onNavigate={setCurrentPage} />;
+      case 'dashboard':  return <DashboardPage onNavigate={setCurrentPage} summaryData={summaryData} />;
       case 'assets':     return <AssetsPage />;
       case 'scores':     return <ScoresPage />;
       case 'experts':    return <ExpertsPage />;
       case 'documents':  return <DocumentsPage />;
       case 'teaching':   return <TeachingPage />;
-      case 'users':      return isAdmin ? <UsersManagementPage /> : <DashboardPage onNavigate={setCurrentPage} />;
-      case 'backup':     return isAdmin ? <BackupPage /> : <DashboardPage onNavigate={setCurrentPage} />;
-      case 'audit':      return isAdmin ? <AuditLogPage /> : <DashboardPage onNavigate={setCurrentPage} />;
-      default:           return <DashboardPage onNavigate={setCurrentPage} />;
+      case 'users':      return isAdmin ? <UsersManagementPage /> : <DashboardPage onNavigate={setCurrentPage} summaryData={summaryData} />;
+      case 'backup':     return isAdmin ? <BackupPage /> : <DashboardPage onNavigate={setCurrentPage} summaryData={summaryData} />;
+      case 'audit':      return isAdmin ? <AuditLogPage /> : <DashboardPage onNavigate={setCurrentPage} summaryData={summaryData} />;
+      default:           return <DashboardPage onNavigate={setCurrentPage} summaryData={summaryData} />;
     }
   };
 
