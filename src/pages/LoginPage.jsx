@@ -126,6 +126,17 @@ const LoginPage = () => {
   return (
     <div className="login-page">
       <div className="login-card" style={{ maxWidth: 440 }}>
+        <div className="login-logo">
+          <img
+            src="/epu-logo.png"
+            alt="Logo Trường Đại học Điện Lực"
+            style={{ width: 48, height: 48, objectFit: 'contain', flexShrink: 0 }}
+          />
+          <div className="login-logo-text">
+            <h1>TRƯỜNG ĐẠI HỌC ĐIỆN LỰC</h1>
+            <p>Hệ thống Quản lý Giáo vụ</p>
+          </div>
+        </div>
         <div className="login-title">
           {mode === 'login' ? 'Đăng nhập hệ thống' : 'Đăng ký tài khoản'}
         </div>

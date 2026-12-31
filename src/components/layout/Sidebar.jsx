@@ -41,7 +41,27 @@ const Sidebar = ({ currentPage, onNavigate, badges = {}, mobileOpen, onCloseMobi
   return (
     <aside className={`sidebar ${mobileOpen ? 'mobile-open' : ''}`}>
       {/* Brand */}
-      <div className="sidebar-brand">
+      <div className="sidebar-brand" style={{ gap: 10, padding: '0 16px' }}>
+        <div
+          style={{
+            width: 38,
+            height: 38,
+            borderRadius: 7,
+            background: '#fff',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 3,
+            flexShrink: 0,
+            boxShadow: '0 1px 4px rgba(0,0,0,0.2)',
+          }}
+        >
+          <img
+            src="/epu-logo.png"
+            alt="Logo Đại học Điện Lực"
+            style={{ width: '100%', height: '100%', objectFit: 'contain' }}
+          />
+        </div>
         <div className="sidebar-brand-name">
           QUẢN LÝ GIÁO VỤ
           <span>Phòng Quản lý Đào tạo</span>
@@ -98,9 +118,6 @@ const Sidebar = ({ currentPage, onNavigate, badges = {}, mobileOpen, onCloseMobi
         )}
         <div style={{ marginTop: 4, display: 'inline-block', fontSize: 11, padding: '2px 8px', borderRadius: 10, background: isAdmin ? 'rgba(239, 68, 68, 0.25)' : 'rgba(59, 130, 246, 0.25)', color: isAdmin ? '#fca5a5' : '#93c5fd' }}>
           {isAdmin ? 'Quản trị viên (Admin)' : 'Cán bộ'}
-        </div>
-        <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.4)', marginTop: 4 }}>
-          Hệ thống Giáo vụ · {new Date().getFullYear()}
         </div>
       </div>
     </aside>
